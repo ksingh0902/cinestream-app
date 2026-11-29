@@ -144,7 +144,11 @@ class TestFlixMovieAdapter(unittest.TestCase):
                 del year
                 return "dexter" in (title or "").lower()
 
-            with mock.patch("app.api.routes_catalog.is_movie_available_on_primary_sources", side_effect=fake_primary):
+            with (
+                mock.patch("app.api.routes_catalog.is_movie_available_on_primary_sources", side_effect=fake_primary),
+                mock.patch("app.adapters.embed_helper.verify_tmdb_released", return_value=True),
+                mock.patch("app.adapters.embed_helper.verify_filmu_availability", return_value=False),
+            ):
                 res1 = sync_flixmovie(base_time=1796000000, pages_per_category=1, db_paths=[db_path], session=sess)
                 res2 = sync_flixmovie(base_time=1796000100, pages_per_category=1, db_paths=[db_path], session=sess)
 
@@ -160,7 +164,9 @@ class TestFlixMovieAdapter(unittest.TestCase):
             self.assertEqual(rows[0][0], "flixmovie")
             self.assertEqual(rows[0][1], "movie-street-fighter-h4871qxe")
             self.assertEqual(rows[0][3], 1153576)
-            self.assertTrue(len(json.loads(rows[0][4])) >= 1)
+            servers = json.loads(rows[0][4])
+            self.assertTrue(len(servers) >= 1)
+            self.assertTrue(all("1153576" in s["url"] and "flixmovie.cc" not in s["url"] for s in servers))
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ import requests
 
 from app.catalogue.quality import extract_print_quality, is_quality_downgrade, is_quality_upgrade
 from ..base import MediaItem
-from ..embed_helper import enrich_stream_servers
+from ..embed_helper import enrich_stream_servers, resolve_verified_tmdb_id
 from . import catalog
 
 logger = logging.getLogger("moviesdrive.sync")
@@ -69,7 +69,7 @@ def upsert_item(
         final_quality = old_q
 
     primary_url, servers = enrich_stream_servers(
-        primary_url=item.detail_url or "",
+        primary_url="",
         is_series=bool(item.is_series),
         tmdb_id=str(item.tmdb_id) if item.tmdb_id else None,
         season="1",
@@ -104,9 +104,9 @@ def upsert_item(
         "detail_url": item.detail_url,
         "url": item.detail_url,
         "player_kind": item.player_kind or "iframe",
-        "player_url": primary_url,
-        "servers_json": json.dumps(servers),
-        "resolved_at": now,
+        "player_url": primary_url or None,
+        "servers_json": json.dumps(servers) if servers else None,
+        "resolved_at": now if servers else 0,
         "updated_at": now,
         "is_hindi_dubbed": is_dub,
     }
@@ -221,6 +221,15 @@ def sync_moviesdrive(
                                 it.poster_url = dinfo["poster_url"]
                             if dinfo.get("quality") and not getattr(it, "quality", ""):
                                 setattr(it, "quality", dinfo["quality"])
+                            if not it.tmdb_id:
+                                resolved_tid = resolve_verified_tmdb_id(
+                                    title=it.title,
+                                    year=it.year,
+                                    is_series=bool(it.is_series),
+                                    imdb_id=imdb_id,
+                                )
+                                if resolved_tid and resolved_tid.isdigit():
+                                    it.tmdb_id = int(resolved_tid)
                             enriched += 1
                     except Exception as exc:
                         logger.debug("MoviesDrive detail enrich failed for %s: %s", it.detail_url, exc)

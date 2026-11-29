@@ -13,7 +13,12 @@ from fastapi import APIRouter, HTTPException, Query
 from ..adapters import registry
 from ..adapters.ask4movie.config import CFG
 from ..adapters.ask4movie.sync import connect as writable_connect
-from ..adapters.embed_helper import enrich_stream_servers
+from ..adapters.embed_helper import (
+    _is_non_embed_catalog_url,
+    _is_year_like_id,
+    enrich_stream_servers,
+    resolve_verified_tmdb_id,
+)
 from ..adapters.movies7 import resolver as movies7_resolver
 from .routes_catalog import get_db_connection
 
@@ -396,6 +401,17 @@ def stream(
     # Invalidate stale speedostream iframe embeds which show Embeds disabled3
     if is_fresh and "speedostream" in (row["player_url"] or "").lower() and row["player_kind"] == "iframe":
         is_fresh = False
+    # Invalidate stale/corrupted MoviesDrive or FlixMovie caches (e.g. year extracted as TMDb ID like /movie/2026 or raw catalog HTML URLs)
+    if is_fresh and source in ("moviesdrive", "flixmovie"):
+        cached_blob = f"{row['player_url'] or ''} {row['servers_json'] or ''}".lower()
+        if (
+            _is_non_embed_catalog_url(row["player_url"])
+            or any(h in cached_blob for h in ("moviesdrive", "moviesdrives", "flixmovie.cc"))
+            or not row["tmdb_id"]
+            or _is_year_like_id(row["tmdb_id"])
+            or re.search(r"/(?:movie|tv)/(?:19\d{2}|20\d{2})(?:[/?\"'&]|$)", cached_blob)
+        ):
+            is_fresh = False
 
     if is_fresh and not force_refresh:
         servers = []
@@ -516,7 +532,22 @@ def stream(
             _MOVIE_STREAM_CACHE[m_cache_key] = (time.time() + 3600, res)
             return res
 
-    if not tmdb_id and detail_url:
+    if tmdb_id and _is_year_like_id(tmdb_id) and source in ("moviesdrive", "flixmovie"):
+        tmdb_id = None
+
+    if not tmdb_id and source in ("moviesdrive", "flixmovie"):
+        tmdb_id = resolve_verified_tmdb_id(
+            title=row["title"],
+            year=row["year"],
+            is_series=bool(row["is_series"]),
+            imdb_id=row["imdb"],
+        )
+        if tmdb_id:
+            _persist_catalog_update("UPDATE movies SET tmdb_id=? WHERE id=?", (tmdb_id, movie_id))
+        else:
+            raise HTTPException(404, "No verified playable stream available for this title across supported servers")
+
+    if not tmdb_id and detail_url and source not in ("moviesdrive", "flixmovie"):
         m_tid = re.search(r"-(\d+)/?$", detail_url)
         if m_tid:
             cand = m_tid.group(1)
@@ -641,6 +672,9 @@ def stream(
             source=source,
         )
     info.url, info.servers = _prioritize_stream_servers(info.servers or ([{"label": "Server 1", "url": info.url, "kind": info.kind}] if info.url else []), source=source)
+
+    if source in ("moviesdrive", "flixmovie") and not info.servers:
+        raise HTTPException(404, "No verified playable stream available for this title across supported servers")
 
     now = int(time.time())
     _persist_catalog_update(

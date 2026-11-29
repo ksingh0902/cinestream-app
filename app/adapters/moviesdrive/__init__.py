@@ -8,7 +8,7 @@ from typing import Iterator, Optional
 from config import DB_PATH
 
 from ..base import MediaItem, SourceAdapter, StreamInfo
-from ..embed_helper import enrich_stream_servers
+from ..embed_helper import enrich_stream_servers, resolve_verified_tmdb_id
 from . import catalog
 
 
@@ -47,26 +47,38 @@ class MoviesDriveAdapter(SourceAdapter):
         tid = str(tmdb_id) if tmdb_id else None
         iid = imdb_id
         series_detected = bool(is_series)
+        row_title: Optional[str] = None
+        row_year: Optional[str] = None
 
-        if (not tid and not iid) and detail_url:
+        if detail_url:
             try:
                 with closing(sqlite3.connect(DB_PATH, timeout=5)) as conn:
                     row = conn.execute(
-                        "SELECT tmdb_id, imdb, is_series FROM movies WHERE source='moviesdrive' AND (detail_url=? OR url=?) LIMIT 1",
+                        "SELECT tmdb_id, imdb, is_series, title, year FROM movies WHERE source='moviesdrive' AND (detail_url=? OR url=?) LIMIT 1",
                         (detail_url, detail_url),
                     ).fetchone()
                     if row:
-                        if row[0]:
+                        if not tid and row[0]:
                             tid = str(row[0])
-                        if row[1]:
+                        if not iid and row[1]:
                             iid = str(row[1])
                         if row[2]:
                             series_detected = True
+                        row_title = row[3]
+                        row_year = str(row[4]) if row[4] else None
             except Exception:
                 pass
 
+        if not tid:
+            tid = resolve_verified_tmdb_id(
+                title=row_title,
+                year=row_year,
+                is_series=series_detected,
+                imdb_id=iid,
+            )
+
         primary_url, servers = enrich_stream_servers(
-            primary_url=detail_url,
+            primary_url="",
             is_series=series_detected,
             tmdb_id=tid,
             season=str(season or 1),

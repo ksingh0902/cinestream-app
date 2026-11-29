@@ -196,6 +196,47 @@ class TestMoviesDriveAdapter(unittest.TestCase):
         self.assertEqual(order, list(registry.ADAPTERS.keys()))
         self.assertEqual(summary["moviesdrive"]["added"], 2)
 
+    def test_04_never_extracts_year_as_tmdb_id_or_exposes_catalog_html_servers(self):
+        from app.adapters.embed_helper import enrich_stream_servers
+
+        # Regression for Jeevan Bheema Yojana (2026) -> previously extracted '-2026' as TMDb ID 2026 (Hostage)
+        # and exposed raw moviesdrive.cyou / flixmovie.cc HTML pages as iframe servers.
+        md_url = "https://new5.moviesdrive.cyou/jeevan-bheema-yojana-2026-web-dl-hindi-480p-720p-1080p-full-movie/"
+        main_url, servers = enrich_stream_servers(
+            primary_url=md_url,
+            is_series=False,
+            tmdb_id=None,
+            source="moviesdrive",
+        )
+        self.assertEqual(main_url, "")
+        self.assertEqual(servers, [])
+
+        fm_url = "https://flixmovie.cc/watch/movie-some-film-2026"
+        fm_main, fm_servers = enrich_stream_servers(
+            primary_url=fm_url,
+            is_series=False,
+            tmdb_id=None,
+            source="flixmovie",
+        )
+        self.assertEqual(fm_main, "")
+        self.assertEqual(fm_servers, [])
+
+        # When a real verified TMDb ID is provided, only verified available servers are returned (no raw HTML)
+        with (
+            mock.patch("app.adapters.embed_helper.verify_tmdb_released", return_value=True),
+            mock.patch("app.adapters.embed_helper.verify_filmu_availability", return_value=False),
+        ):
+            v_url, v_servers = enrich_stream_servers(
+                primary_url=md_url,
+                is_series=False,
+                tmdb_id="1389153",
+                source="moviesdrive",
+            )
+        self.assertIn("/1389153", v_url)
+        self.assertEqual(len(v_servers), 1)
+        self.assertIn("vidsrc.si/embed/movie/1389153", v_servers[0]["url"])
+        self.assertFalse(any("2026" in s["url"] or "moviesdrive" in s["url"] for s in v_servers))
+
 
 if __name__ == "__main__":
     unittest.main()

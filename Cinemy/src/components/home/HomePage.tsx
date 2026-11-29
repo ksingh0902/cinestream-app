@@ -141,6 +141,8 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [discoveryWave, setDiscoveryWave] = useState<number>(0);
   const fetchedSectionsRef = useRef<Set<SectionKey>>(new Set());
   const recentAddedRef = useRef<MovieItem[]>([]);
+  const trendingRef = useRef<MovieItem[]>([]);
+  const evergreenRef = useRef<MovieItem[]>([]);
   const rawMoviesRef = useRef<MovieItem[]>([]);
   const rawSeriesRef = useRef<MovieItem[]>([]);
 
@@ -163,6 +165,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   useEffect(() => {
     if (prevUsernameRef.current !== username) {
       prevUsernameRef.current = username;
+      evergreenRef.current = [];
       setRecommendedItems([]);
       setRecommendedPersonalized(false);
       setEvergreenExpanded(false);
@@ -219,12 +222,48 @@ export const HomePage: React.FC<HomePageProps> = ({
       setAllSeriesPreview(seriesPreview);
     }
 
-    const candidateHero = [...addedList, ...rawMoviesRef.current].filter(
-      (m) => m.poster && !m.poster.includes('logo.png')
-    );
-    if (candidateHero.length > 0) {
-      const uniqueHero = Array.from(new Map(candidateHero.map((m) => [m.id, m])).values());
-      setHeroItems(uniqueHero.slice(0, 6));
+    // Build Featured Hero Spotlight as a balanced round-robin mix of:
+    // Recently Added + Evergreen Picks + Trending Now (deduplicated by id & normalized title)
+    const isHeroEligible = (m: MovieItem) => Boolean(m.poster && !m.poster.includes('logo.png'));
+    const heroBuckets = [
+      addedList.filter(isHeroEligible),
+      evergreenRef.current.filter(isHeroEligible),
+      trendingRef.current.filter(isHeroEligible),
+    ];
+    const mixedHero: MovieItem[] = [];
+    const seenHeroIds = new Set<number>();
+    const seenHeroTitles = new Set<string>();
+    const normalizeHeroTitle = (t?: string) =>
+      (t || '').toLowerCase().replace(/\s*[\[(]\s*(?:19|20)\d{2}\s*[\])]/g, '').trim();
+
+    const maxBucketLen = Math.max(0, ...heroBuckets.map((b) => b.length));
+    for (let i = 0; i < maxBucketLen && mixedHero.length < 6; i++) {
+      for (const bucket of heroBuckets) {
+        if (mixedHero.length >= 6) break;
+        const item = bucket[i];
+        if (!item) continue;
+        const norm = normalizeHeroTitle(item.title);
+        if (seenHeroIds.has(item.id) || (norm && seenHeroTitles.has(norm))) continue;
+        seenHeroIds.add(item.id);
+        if (norm) seenHeroTitles.add(norm);
+        mixedHero.push(item);
+      }
+    }
+
+    // Fallback top-up from rawMoviesRef if fewer than 6 hero slides are available
+    if (mixedHero.length < 6) {
+      for (const item of rawMoviesRef.current.filter(isHeroEligible)) {
+        if (mixedHero.length >= 6) break;
+        const norm = normalizeHeroTitle(item.title);
+        if (seenHeroIds.has(item.id) || (norm && seenHeroTitles.has(norm))) continue;
+        seenHeroIds.add(item.id);
+        if (norm) seenHeroTitles.add(norm);
+        mixedHero.push(item);
+      }
+    }
+
+    if (mixedHero.length > 0) {
+      setHeroItems(mixedHero);
     }
   }, []);
 
@@ -269,11 +308,13 @@ export const HomePage: React.FC<HomePageProps> = ({
       const trendingRes = await getTrending({ limit: INITIAL_DISCOVERY_ROW_LIMIT });
       if (discoverySeqRef.current !== seq) return;
       const items = trendingRes.items || [];
+      trendingRef.current = items;
       setTrendingItems(items);
       if (items.length < INITIAL_DISCOVERY_ROW_LIMIT) {
         setTrendingExpanded(true);
       }
       setSectionLoaded((prev) => ({ ...prev, trending: true }));
+      recomputeDerivedPreviews();
     } catch (err: any) {
       if (discoverySeqRef.current !== seq) return;
       setSectionError((prev) => ({
@@ -325,36 +366,42 @@ export const HomePage: React.FC<HomePageProps> = ({
       const recRes = await getRecommended({ limit: INITIAL_DISCOVERY_ROW_LIMIT });
       if (discoverySeqRef.current !== seq) return;
       if (recRes && Array.isArray(recRes.items) && recRes.items.length > 0) {
+        evergreenRef.current = recRes.items;
         setRecommendedItems(recRes.items);
         setRecommendedPersonalized(Boolean(recRes.personalized));
         if (recRes.items.length < INITIAL_DISCOVERY_ROW_LIMIT) {
           setEvergreenExpanded(true);
         }
         setSectionLoaded((prev) => ({ ...prev, evergreen: true }));
+        recomputeDerivedPreviews();
         return;
       }
       // Empty response -> fall back to dedicated Evergreen endpoint
       const evRes = await getEvergreen({ limit: INITIAL_DISCOVERY_ROW_LIMIT });
       if (discoverySeqRef.current !== seq) return;
       const evItems = evRes.items || [];
+      evergreenRef.current = evItems;
       setRecommendedItems(evItems);
       setRecommendedPersonalized(false);
       if (evItems.length < INITIAL_DISCOVERY_ROW_LIMIT) {
         setEvergreenExpanded(true);
       }
       setSectionLoaded((prev) => ({ ...prev, evergreen: true }));
+      recomputeDerivedPreviews();
     } catch {
       if (discoverySeqRef.current !== seq) return;
       try {
         const evRes = await getEvergreen({ limit: INITIAL_DISCOVERY_ROW_LIMIT });
         if (discoverySeqRef.current !== seq) return;
         const evItems = evRes.items || [];
+        evergreenRef.current = evItems;
         setRecommendedItems(evItems);
         setRecommendedPersonalized(false);
         if (evItems.length < INITIAL_DISCOVERY_ROW_LIMIT) {
           setEvergreenExpanded(true);
         }
         setSectionLoaded((prev) => ({ ...prev, evergreen: true }));
+        recomputeDerivedPreviews();
       } catch (evErr: any) {
         if (discoverySeqRef.current !== seq) return;
         setRecommendedPersonalized(false);

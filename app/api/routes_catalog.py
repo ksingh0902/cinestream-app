@@ -485,7 +485,7 @@ def _audio_edition(item: dict) -> str:
 
 
 def _source_priority(source: str | None, edition: str = "") -> int:
-    order = ("yomovies", "dooflix", "ask4movie", "movies7")
+    order = ("yomovies", "moviesdrive", "dooflix", "ask4movie", "flixmovie", "movies7")
     try:
         return order.index(source or "")
     except ValueError:
@@ -532,17 +532,53 @@ def _recently_added_rank_key(item: dict) -> tuple[int, int, int]:
     return (-_recently_added_year_int(item), -ts, -int(item.get("id") or 0))
 
 
-def _apply_recently_added_source_priority(items: list[dict], yomovies_slots: int = 10) -> list[dict]:
+def _is_hindi_priority_item(item: dict) -> bool:
+    """Return True for Hindi, Hindi-Dubbed, Dual-Audio, or regional Indian titles prioritized before English."""
+    edition = str(item.get("audio_edition") or _audio_edition(item)).lower()
+    if edition in ("hindi", "hindi_dubbed", "dual_audio"):
+        return True
+    if item.get("is_hindi_dubbed"):
+        return True
+    lang_blob = " ".join(
+        str(item.get(k) or "") for k in ("language", "language_code", "title", "genres", "country")
+    ).lower()
+    return any(
+        tok in lang_blob
+        for tok in ("hindi", "punjabi", "bollywood", "dual audio", "dual-audio", "dubbed", "india")
+    )
+
+
+def _interleave_by_source(items: list[dict]) -> list[dict]:
+    """Round-robin interleave items across all sources, preserving Recently Added ranking within each source."""
+    by_source: dict[str, list[dict]] = {}
+    for item in items:
+        src = (item.get("source") or "unknown").lower()
+        by_source.setdefault(src, []).append(item)
+
+    for src_items in by_source.values():
+        src_items.sort(key=_recently_added_rank_key)
+
+    ordered_sources = sorted(by_source.keys(), key=lambda s: (_source_priority(s), s))
+    interleaved: list[dict] = []
+    if ordered_sources:
+        max_len = max(len(by_source[s]) for s in ordered_sources)
+        for idx in range(max_len):
+            for src in ordered_sources:
+                bucket = by_source[src]
+                if idx < len(bucket):
+                    interleaved.append(bucket[idx])
+    return interleaved
+
+
+def _apply_recently_added_source_priority(items: list[dict], yomovies_slots: int = 0) -> list[dict]:
     """
-    Canonical-title deduplication + source priority for Recently Added:
-    - Deduplicate by canonical normalized title (preferring yomovies when a title exists on multiple sources).
-    - Positions 1..yomovies_slots (default 10): eligible titles whose canonical source is 'yomovies',
-      ordered by existing Recently Added ranking (release year DESC, first_added_at DESC, id DESC).
-    - Positions 11+: eligible titles from other sources (dooflix, ask4movie, movies7, etc.) interleaved
-      by existing per-source Recently Added ranking, followed by any remaining yomovies titles if other
-      sources are exhausted.
-    - If fewer than 10 eligible yomovies titles exist, fills remaining slots from other sources with no gaps.
+    Canonical-title deduplication + Hindi-first balanced multi-source mix for Recently Added:
+    - Deduplicate by canonical normalized title across all sources.
+    - Tier 1 (Hindi / Hindi-Dubbed / Dual-Audio / Indian): round-robin mix across all sources.
+    - Tier 2 (English / Hollywood / Other): round-robin mix across all sources.
+    No fixed YoMovies slot reservation; every integrated source contributes fairly.
     """
+    del yomovies_slots
     groups: dict[str, list[dict]] = {}
     for item in items:
         nt = _normalized_title(item.get("title"))
@@ -562,37 +598,10 @@ def _apply_recently_added_source_priority(items: list[dict], yomovies_slots: int
         primary["available_source_count"] = len({(row.get("source") or "").lower() for row in candidates if row.get("source")})
         canonical_items.append(primary)
 
-    yomovies_items = [
-        item for item in canonical_items if (item.get("source") or "").lower() == "yomovies"
-    ]
-    yomovies_items.sort(key=_recently_added_rank_key)
+    hindi_items = [item for item in canonical_items if _is_hindi_priority_item(item)]
+    english_items = [item for item in canonical_items if not _is_hindi_priority_item(item)]
 
-    other_by_source: dict[str, list[dict]] = {}
-    for item in canonical_items:
-        src = (item.get("source") or "").lower()
-        if src == "yomovies":
-            continue
-        other_by_source.setdefault(src, []).append(item)
-
-    for src_items in other_by_source.values():
-        src_items.sort(key=_recently_added_rank_key)
-
-    ordered_other_sources = sorted(
-        other_by_source.keys(),
-        key=lambda s: (_source_priority(s), s),
-    )
-    interleaved_others: list[dict] = []
-    if ordered_other_sources:
-        max_len = max(len(other_by_source[s]) for s in ordered_other_sources)
-        for idx in range(max_len):
-            for src in ordered_other_sources:
-                bucket = other_by_source[src]
-                if idx < len(bucket):
-                    interleaved_others.append(bucket[idx])
-
-    top_yomovies = yomovies_items[:yomovies_slots]
-    remaining_yomovies = yomovies_items[yomovies_slots:]
-    return top_yomovies + interleaved_others + remaining_yomovies
+    return _interleave_by_source(hindi_items) + _interleave_by_source(english_items)
 
 
 @router.get("/api/sources")
@@ -987,7 +996,7 @@ def movies(
                     continue
                 formatted.append(_format_row(d))
             if is_recently_added_sort:
-                items_list = _apply_recently_added_source_priority(formatted, yomovies_slots=10)
+                items_list = _apply_recently_added_source_priority(formatted)
             else:
                 items_list = _group_ordered_editions(formatted)
 
@@ -1077,9 +1086,11 @@ def recently_added(
         ORDER BY src_rank ASC, 
             CASE source 
                 WHEN 'yomovies' THEN 1 
-                WHEN 'dooflix' THEN 2 
-                WHEN 'ask4movie' THEN 3 
-                ELSE 4 
+                WHEN 'moviesdrive' THEN 2 
+                WHEN 'dooflix' THEN 3 
+                WHEN 'ask4movie' THEN 4 
+                WHEN 'flixmovie' THEN 5 
+                ELSE 6 
             END ASC
         LIMIT ?
     """
@@ -1093,33 +1104,7 @@ def recently_added(
                 continue
             candidates.append(_format_row(d))
 
-        # When latest_crawl=True and the most recent 24h crawl had zero new yomovies titles,
-        # top up the 10 YoMovies priority slots from YoMovies' most recent crawl within window_months.
-        if latest_crawl and cutoff_ts > window_cutoff_ts:
-            ym_count = sum(1 for c in candidates if (c.get("source") or "").lower() == "yomovies")
-            if ym_count == 0:
-                ym_where = list(base_where) + [
-                    "source = 'yomovies'",
-                    "COALESCE(first_added_at, updated_at, 0) >= ?",
-                ]
-                ym_sql = f"""
-                    SELECT * FROM movies
-                    WHERE {' AND '.join(ym_where)}
-                    ORDER BY
-                        CAST(COALESCE(NULLIF(year, ''), '0') AS INT) DESC,
-                        COALESCE(first_added_at, updated_at, 0) DESC,
-                        id DESC
-                    LIMIT 10
-                """
-                ym_rows = conn.execute(ym_sql, list(base_args) + [window_cutoff_ts]).fetchall()
-                existing_ids = {c.get("id") for c in candidates}
-                for r in ym_rows:
-                    d = dict(r)
-                    if d.get("id") not in existing_ids:
-                        candidates.append(_format_row(d))
-                        existing_ids.add(d.get("id"))
-
-    prioritized = _apply_recently_added_source_priority(candidates, yomovies_slots=10)
+    prioritized = _apply_recently_added_source_priority(candidates)
     formatted = prioritized[:limit]
 
     # Pre-attach crisp 16:9 TMDb w1280 backdrops on the top 6 hero spotlight items (parallel, 24h cached)

@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 import requests
 
 from ..base import MediaItem
-from ..embed_helper import enrich_stream_servers
+from ..embed_helper import enrich_stream_servers, resolve_verified_tmdb_id
 from . import catalog
 
 logger = logging.getLogger("flixmovie.sync")
@@ -48,7 +48,7 @@ def upsert_item(conn: sqlite3.Connection, item: MediaItem, *, updated_at: Option
     is_new = existing is None
 
     primary_url, servers = enrich_stream_servers(
-        primary_url=item.detail_url or "",
+        primary_url="",
         is_series=bool(item.is_series),
         tmdb_id=str(item.tmdb_id) if item.tmdb_id else None,
         season="1",
@@ -77,9 +77,9 @@ def upsert_item(conn: sqlite3.Connection, item: MediaItem, *, updated_at: Option
         "detail_url": item.detail_url,
         "url": item.detail_url,
         "player_kind": item.player_kind or "iframe",
-        "player_url": primary_url,
-        "servers_json": json.dumps(servers),
-        "resolved_at": now,
+        "player_url": primary_url or None,
+        "servers_json": json.dumps(servers) if servers else None,
+        "resolved_at": now if servers else 0,
         "updated_at": now,
         "is_hindi_dubbed": 0,
     }
@@ -176,6 +176,14 @@ def sync_flixmovie(
                             dinfo = catalog.parse_detail(rd.text, it.detail_url)
                             if dinfo.get("tmdb_id") and not it.tmdb_id:
                                 it.tmdb_id = dinfo["tmdb_id"]
+                            if not it.tmdb_id:
+                                resolved_tid = resolve_verified_tmdb_id(
+                                    title=it.title,
+                                    year=it.year,
+                                    is_series=bool(it.is_series),
+                                )
+                                if resolved_tid and resolved_tid.isdigit():
+                                    it.tmdb_id = int(resolved_tid)
                             if dinfo.get("synopsis") and not it.synopsis:
                                 it.synopsis = dinfo["synopsis"]
                             if dinfo.get("poster_url") and not it.poster_url:

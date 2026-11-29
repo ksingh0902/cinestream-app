@@ -85,7 +85,8 @@ export function getPosterUrl(poster: string | null | undefined, title: string, y
 export function formatRating(rating: number | string | null | undefined, imdb: string | null | undefined): string | null {
   if (imdb && imdb.trim()) {
     const clean = imdb.replace(/^(IMDb:\s*|★\s*)/i, '').trim();
-    if (clean) return clean;
+    // Ignore IMDb title IDs (e.g. tt19132352) so they are never shown as star ratings
+    if (clean && !/^tt\d+$/i.test(clean)) return clean;
   }
   if (rating !== null && rating !== undefined) {
     const num = typeof rating === 'number' ? rating : parseFloat(rating);

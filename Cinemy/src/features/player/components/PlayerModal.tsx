@@ -2378,6 +2378,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
   const getSourceBadge = (source?: string) => {
     const s = (source || 'yomovies').toLowerCase();
+    if (s.includes('moviesdrive') || s === 'md') return <span className="src-badge md">📀 md</span>;
+    if (s.includes('flixmovie') || s === 'fm') return <span className="src-badge fm">🎞️ fm</span>;
     if (s.includes('ask')) return <span className="src-badge ask">🍿 ask</span>;
     if (s.includes('doo')) return <span className="src-badge doo">▶️ doo</span>;
     if (s.includes('movie7') || s.includes('m7')) return <span className="src-badge m7">⚡ 7</span>;
@@ -2385,6 +2387,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   };
 
   const getSourceLabel = (source?: string) => {
+    if (source === 'moviesdrive') return '📀 MoviesDrive';
+    if (source === 'flixmovie') return '🎞️ FlixMovie';
     if (source === 'ask4movie') return '🍿 Ask4Movies';
     if (source === 'dooflix') return '▶️ DooFlix';
     if (source === 'movies7') return '⚡ 7';
