@@ -219,6 +219,29 @@ class TelegramNotifier:
             for w in report.warnings:
                 lines.append(f"• {w}")
 
+        if report.added_movies or report.added_series:
+            lines.extend(["", "NEWLY ADDED TO CINEMY", "━━━━━━━━━━━━━━━━━━━━"])
+            if report.added_movies:
+                lines.append(f"🎬 Movies ({len(report.added_movies)}):")
+                for name in report.added_movies:
+                    lines.append(f"• {name}")
+            if report.added_series:
+                if report.added_movies:
+                    lines.append("")
+                lines.append(f"📺 Series ({len(report.added_series)}):")
+                for name in report.added_series:
+                    lines.append(f"• {name}")
+
+        lines.extend(
+            [
+                "",
+                "OVERALL ADDED SUMMARY",
+                "━━━━━━━━━━━━━━━━━━━━",
+                f"🎬 Overall Movies Added: {report.total_movies_added}",
+                f"📺 Overall Series Added: {report.total_series_added}",
+            ]
+        )
+
         lines.append("")
         if report.overall_status == OverallStatus.SUCCESS:
             lines.append("🟢 Completed cleanly")
@@ -290,6 +313,44 @@ class TelegramNotifier:
                     cur = f"{w_header}\n{line}"
             if cur != w_header:
                 messages.append(cur)
+
+        # Pack newly added movie & series names cleanly without cutting a title in half
+        if report.added_movies or report.added_series:
+            add_header = "🆕 NEWLY ADDED TO CINEMY\n━━━━━━━━━━━━━━━━━━━━"
+            cur = add_header
+            added_lines: List[str] = []
+            if report.added_movies:
+                added_lines.append(f"🎬 Movies ({len(report.added_movies)}):")
+                added_lines.extend(f"• {_redact_token(str(n), self.config.bot_token)}" for n in report.added_movies)
+            if report.added_series:
+                if added_lines:
+                    added_lines.append("")
+                added_lines.append(f"📺 Series ({len(report.added_series)}):")
+                added_lines.extend(f"• {_redact_token(str(n), self.config.bot_token)}" for n in report.added_series)
+            for line in added_lines:
+                candidate = f"{cur}\n{line}"
+                if len(candidate) <= self.max_message_length:
+                    cur = candidate
+                else:
+                    if cur != add_header:
+                        messages.append(cur)
+                    cur = f"{add_header}\n{line}"
+            if cur != add_header:
+                messages.append(cur)
+
+        # Always append Overall Movies Added & Series Added counts at the very end
+        footer = "\n".join(
+            [
+                "OVERALL ADDED SUMMARY",
+                "━━━━━━━━━━━━━━━━━━━━",
+                f"🎬 Overall Movies Added: {report.total_movies_added}",
+                f"📺 Overall Series Added: {report.total_series_added}",
+            ]
+        )
+        if messages and len(f"{messages[-1]}\n\n{footer}") <= self.max_message_length:
+            messages[-1] = f"{messages[-1]}\n\n{footer}"
+        else:
+            messages.append(footer)
 
         return messages
 

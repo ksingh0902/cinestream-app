@@ -49,12 +49,13 @@ class MoviesDriveAdapter(SourceAdapter):
         series_detected = bool(is_series)
         row_title: Optional[str] = None
         row_year: Optional[str] = None
+        playdrive_url: Optional[str] = None
 
         if detail_url:
             try:
                 with closing(sqlite3.connect(DB_PATH, timeout=5)) as conn:
                     row = conn.execute(
-                        "SELECT tmdb_id, imdb, is_series, title, year FROM movies WHERE source='moviesdrive' AND (detail_url=? OR url=?) LIMIT 1",
+                        "SELECT tmdb_id, imdb, is_series, title, year, embeds, watch_url FROM movies WHERE source='moviesdrive' AND (detail_url=? OR url=?) LIMIT 1",
                         (detail_url, detail_url),
                     ).fetchone()
                     if row:
@@ -66,8 +67,24 @@ class MoviesDriveAdapter(SourceAdapter):
                             series_detected = True
                         row_title = row[3]
                         row_year = str(row[4]) if row[4] else None
+                        if row[6] and "playdrive." in str(row[6]).lower():
+                            playdrive_url = str(row[6]).strip()
+                        elif row[5]:
+                            import json
+                            try:
+                                for emb in json.loads(row[5]):
+                                    u = str((emb or {}).get("url") or "").strip()
+                                    if "playdrive." in u.lower():
+                                        playdrive_url = u
+                                        break
+                            except Exception:
+                                pass
             except Exception:
                 pass
+
+        # Live fetch native PlayDrive embed from MoviesDrive detail page when not cached yet
+        if not playdrive_url and detail_url:
+            playdrive_url = catalog.fetch_playdrive_embed(detail_url)
 
         if not tid:
             tid = resolve_verified_tmdb_id(
@@ -77,9 +94,16 @@ class MoviesDriveAdapter(SourceAdapter):
                 imdb_id=iid,
             )
 
+        existing_servers = (
+            [{"label": "PlayDrive - Native HD", "url": playdrive_url, "kind": "iframe"}]
+            if playdrive_url
+            else []
+        )
+
         primary_url, servers = enrich_stream_servers(
             primary_url="",
             is_series=series_detected,
+            existing_servers=existing_servers,
             tmdb_id=tid,
             season=str(season or 1),
             episode=str(episode or 1),

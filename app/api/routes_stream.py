@@ -159,6 +159,10 @@ def _prioritize_stream_servers(servers: list[dict], source: str = "") -> tuple[s
                 return 2
             return 3
 
+        # For MoviesDrive: native PlayDrive embed is ALWAYS #0 (Primary / Recommended)
+        if source == "moviesdrive" and "playdrive" in haystack:
+            return 0
+
         # For all other tags (and YoMovies without HLS): FilmU is #0, VIP is #1
         if "filmu" in haystack:
             return 0
@@ -407,8 +411,8 @@ def stream(
         if (
             _is_non_embed_catalog_url(row["player_url"])
             or any(h in cached_blob for h in ("moviesdrive", "moviesdrives", "flixmovie.cc"))
-            or not row["tmdb_id"]
-            or _is_year_like_id(row["tmdb_id"])
+            or (source == "moviesdrive" and "playdrive." not in cached_blob)
+            or (source == "flixmovie" and (not row["tmdb_id"] or _is_year_like_id(row["tmdb_id"])))
             or re.search(r"/(?:movie|tv)/(?:19\d{2}|20\d{2})(?:[/?\"'&]|$)", cached_blob)
         ):
             is_fresh = False
@@ -544,7 +548,7 @@ def stream(
         )
         if tmdb_id:
             _persist_catalog_update("UPDATE movies SET tmdb_id=? WHERE id=?", (tmdb_id, movie_id))
-        else:
+        elif source == "flixmovie":
             raise HTTPException(404, "No verified playable stream available for this title across supported servers")
 
     if not tmdb_id and detail_url and source not in ("moviesdrive", "flixmovie"):
@@ -565,7 +569,16 @@ def stream(
 
     try:
         info = None
-        if tmdb_id and source != "movies7" and (source == "ask4movie" or row["player_kind"] == "iframe"):
+        if source == "moviesdrive" and detail_url:
+            info = adapter.resolve_stream(
+                detail_url,
+                tmdb_id=tmdb_id,
+                imdb_id=row["imdb"],
+                is_series=bool(row["is_series"]),
+                season=season,
+                episode=episode,
+            )
+        elif tmdb_id and source != "movies7" and (source == "ask4movie" or row["player_kind"] == "iframe"):
             is_series = doo_is_series if source == "dooflix" else bool(row["is_series"])
             dummy_url = f"https://embed.filmu.in/{'tv' if is_series else 'movie'}/{tmdb_id}" + ("/1/1" if is_series else "")
             main_url, servers = enrich_stream_servers(dummy_url, is_series=is_series, tmdb_id=str(tmdb_id), embeds=row_embeds, source=source)

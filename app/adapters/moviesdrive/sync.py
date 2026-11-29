@@ -43,6 +43,8 @@ def upsert_item(
     *,
     updated_at: Optional[int] = None,
     imdb_id: Optional[str] = None,
+    watch_url: Optional[str] = None,
+    embeds: Optional[List[Dict[str, Any]]] = None,
 ) -> bool:
     """Upsert a MoviesDrive item into movies. Returns True if newly inserted, False if refreshed."""
     now = int(updated_at or time.time())
@@ -68,12 +70,19 @@ def upsert_item(
     if existing and old_q and is_quality_downgrade(extract_print_quality(old_q), extract_print_quality(incoming_q)):
         final_quality = old_q
 
+    existing_servers = (
+        [{"label": "PlayDrive - Native HD", "url": watch_url, "kind": "iframe"}]
+        if watch_url
+        else []
+    )
     primary_url, servers = enrich_stream_servers(
         primary_url="",
         is_series=bool(item.is_series),
+        existing_servers=existing_servers,
         tmdb_id=str(item.tmdb_id) if item.tmdb_id else None,
         season="1",
         episode="1",
+        embeds=embeds,
         source="moviesdrive",
     )
 
@@ -103,6 +112,8 @@ def upsert_item(
         "is_series": 1 if item.is_series else 0,
         "detail_url": item.detail_url,
         "url": item.detail_url,
+        "watch_url": watch_url or None,
+        "embeds": json.dumps(embeds) if embeds else None,
         "player_kind": item.player_kind or "iframe",
         "player_url": primary_url or None,
         "servers_json": json.dumps(servers) if servers else None,
@@ -129,7 +140,7 @@ def upsert_item(
 
     preserve_if_null = {
         "imdb", "tmdb_id", "poster_url", "poster", "rating", "year",
-        "language", "language_code", "player_url", "servers_json", "best_quality",
+        "language", "language_code", "watch_url", "embeds", "player_url", "servers_json", "best_quality",
     }
     update_parts: List[str] = []
     for k in filtered.keys():
@@ -207,12 +218,16 @@ def sync_moviesdrive(
                         pass
 
                 imdb_id: Optional[str] = None
+                watch_url: Optional[str] = None
+                embeds: Optional[List[Dict[str, Any]]] = None
                 if enrich_details and not exists_any and enriched < max_detail_enriches and it.detail_url:
                     try:
                         rd = sess.get(it.detail_url, headers=headers, timeout=12, allow_redirects=True)
                         if rd.status_code == 200:
                             dinfo = catalog.parse_detail(rd.text, it.detail_url)
                             imdb_id = dinfo.get("imdb")
+                            watch_url = dinfo.get("watch_url")
+                            embeds = dinfo.get("embeds") or None
                             if dinfo.get("tmdb_id") and not it.tmdb_id:
                                 it.tmdb_id = dinfo["tmdb_id"]
                             if dinfo.get("synopsis") and not it.synopsis:
@@ -237,7 +252,7 @@ def sync_moviesdrive(
                 recency_ts = now - idx
                 was_new_overall = False
                 for c in conns:
-                    if upsert_item(c, it, updated_at=recency_ts, imdb_id=imdb_id):
+                    if upsert_item(c, it, updated_at=recency_ts, imdb_id=imdb_id, watch_url=watch_url, embeds=embeds):
                         was_new_overall = True
                 if was_new_overall:
                     added += 1

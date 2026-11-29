@@ -980,6 +980,16 @@ def run_full_sync(*, notifier: Any = None) -> Dict[str, Any]:
         "flixmovie": lambda: sync_flixmovie(base_time, pages_per_category=2),
     }
 
+    # Snapshot max(id) before crawling so we can list every newly added movie & series accurately
+    pre_max_id: Optional[int] = None
+    try:
+        _pre_dbs = get_target_db_paths()
+        if _pre_dbs and os.path.exists(_pre_dbs[0]):
+            with sqlite3.connect(_pre_dbs[0], timeout=5) as _c:
+                pre_max_id = int(_c.execute("SELECT COALESCE(MAX(id), 0) FROM movies").fetchone()[0])
+    except Exception:
+        pre_max_id = None
+
     # Drive execution & reporting dynamically from every registered adapter in ADAPTERS
     results_by_key: Dict[str, Dict[str, Any]] = {}
     for key in ADAPTERS.keys():
@@ -996,13 +1006,30 @@ def run_full_sync(*, notifier: Any = None) -> Dict[str, Any]:
             continue
         results_by_key[key] = _run_source(label, handler)
 
-    # Read final catalogue total (read-only) for the Telegram summary
+    # Read final catalogue total and exact newly added movies/series (read-only) for the notification summary
     catalogue_total: Optional[int] = None
+    added_movies: List[str] = []
+    added_series: List[str] = []
     try:
         db_paths = get_target_db_paths()
         if db_paths and os.path.exists(db_paths[0]):
             with sqlite3.connect(db_paths[0], timeout=5) as _c:
                 catalogue_total = int(_c.execute("SELECT COUNT(*) FROM movies").fetchone()[0])
+                if pre_max_id is not None:
+                    new_rows = _c.execute(
+                        "SELECT title, year, is_series FROM movies WHERE id > ? ORDER BY is_series ASC, id ASC",
+                        (pre_max_id,),
+                    ).fetchall()
+                    for _title, _year, _is_series in new_rows:
+                        t_clean = str(_title or "").strip()
+                        if not t_clean:
+                            continue
+                        y_clean = str(_year or "").strip()
+                        label_str = f"{t_clean} ({y_clean})" if (y_clean and y_clean not in t_clean) else t_clean
+                        if _is_series:
+                            added_series.append(label_str)
+                        else:
+                            added_movies.append(label_str)
     except Exception:
         pass
 
@@ -1013,6 +1040,8 @@ def run_full_sync(*, notifier: Any = None) -> Dict[str, Any]:
         started_at=base_time,
         finished_at=finished_ts,
         catalogue_total=catalogue_total,
+        added_movies=added_movies,
+        added_series=added_series,
     )
 
     summary = {

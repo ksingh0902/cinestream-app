@@ -420,6 +420,8 @@ def enrich_stream_servers(
 
         if "speedo" in haystack or "/proxy/hls" in u or k == "hls":
             return 0
+        if source == "moviesdrive" and "playdrive" in haystack:
+            return 0
         if source in ("yomovies", "dooflix"):
             if "filmu" in haystack:
                 return 1
@@ -458,7 +460,9 @@ def enrich_stream_servers(
         k = srv.get("kind") or ("hls" if "/proxy/hls" in u_lower or ".m3u8" in u_lower else "iframe")
 
         # Determine clean provider display name
-        if "speedo" in u_lower or "/proxy/hls" in u_lower or "speedostream" in lbl.lower():
+        if "playdrive" in u_lower or "playdrive" in lbl.lower():
+            srv_name = "PlayDrive - Native HD"
+        elif "speedo" in u_lower or "/proxy/hls" in u_lower or "speedostream" in lbl.lower():
             srv_name = "Speedostream HLS"
         elif "filmu" in u_lower or "filmu" in lbl.lower():
             srv_name = "FilmU - Fast HD"

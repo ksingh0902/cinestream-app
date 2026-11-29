@@ -148,6 +148,15 @@ def main():
         return
 
     before = get_catalogue_summary()
+    pre_max_id = None
+    if args.source != "all":
+        try:
+            _p = _primary_db_path()
+            if _p and os.path.exists(_p):
+                with sqlite3.connect(_p, timeout=5) as _c:
+                    pre_max_id = int(_c.execute("SELECT COALESCE(MAX(id), 0) FROM movies").fetchone()[0])
+        except Exception:
+            pre_max_id = None
 
     if args.source == "all":
         res = run_full_sync()
@@ -209,12 +218,33 @@ def main():
         try:
             from app.notifications import NtfyNotifier, TelegramNotifier, build_sync_run_report, source_report_from_dict
             finished_ts = int(time.time())
+            added_movies = []
+            added_series = []
+            if pre_max_id is not None:
+                _p = _primary_db_path()
+                if _p and os.path.exists(_p):
+                    with sqlite3.connect(_p, timeout=5) as _c:
+                        for _title, _year, _is_series in _c.execute(
+                            "SELECT title, year, is_series FROM movies WHERE id > ? ORDER BY is_series ASC, id ASC",
+                            (pre_max_id,),
+                        ).fetchall():
+                            t_clean = str(_title or "").strip()
+                            if not t_clean:
+                                continue
+                            y_clean = str(_year or "").strip()
+                            label_str = f"{t_clean} ({y_clean})" if (y_clean and y_clean not in t_clean) else t_clean
+                            if _is_series:
+                                added_series.append(label_str)
+                            else:
+                                added_movies.append(label_str)
             src_rep = source_report_from_dict(args.source, res if isinstance(res, dict) else {}, started_at=base_time if "base_time" in locals() else finished_ts, finished_at=finished_ts)
             run_rep = build_sync_run_report(
                 [src_rep],
                 started_at=src_rep.started_at or finished_ts,
                 finished_at=finished_ts,
                 catalogue_total=after.get("total"),
+                added_movies=added_movies,
+                added_series=added_series,
             )
             TelegramNotifier.from_env().send_sync_report(run_rep)
             NtfyNotifier.from_env().send_sync_report(run_rep)

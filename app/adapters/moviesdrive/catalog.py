@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from typing import Iterator, Optional, Sequence
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -28,8 +28,9 @@ DEFAULT_UA = (
 
 _YEAR_RE = re.compile(r"[\[(]?\b((?:19|20)\d{2})\b[\])]?")
 _SEASON_RE = re.compile(r"\b(?:season\s*\d{1,2}|s\d{1,2}\s*ep?\d+|web\s*series|series\s+\d{3,4}p)\b", re.I)
-_IMDB_RE = re.compile(r"\b(tt\d{6,9})\b")
+_IMDB_RE = re.compile(r"\b(tt\d{6,10})\b")
 _TMDB_RE = re.compile(r"themoviedb\.org/(?:movie|tv)/(\d+)", re.I)
+_PLAYDRIVE_RE = re.compile(r"https?://(?:www\.)?playdrive\.[a-z0-9.-]+/e/[A-Za-z0-9_-]+", re.I)
 _TITLE_CUT_RE = re.compile(
     r"(?:"
     r"\s*[\[(]\s*(?:19|20)\d{2}\s*[\])]"
@@ -176,6 +177,8 @@ def parse_detail(html: str, detail_url: str, base_url: str = MOVIESDRIVE_MIRRORS
         "synopsis": "",
         "poster_url": None,
         "quality": None,
+        "watch_url": None,
+        "embeds": [],
     }
 
     m_imdb = _IMDB_RE.search(html or "")
@@ -188,6 +191,22 @@ def parse_detail(html: str, detail_url: str, base_url: str = MOVIESDRIVE_MIRRORS
             info["tmdb_id"] = int(m_tmdb.group(1))
         except ValueError:
             pass
+
+    # Extract native PlayDrive watch-online embed link (e.g. https://playdrive.vip/e/...)
+    watch_urls: list[str] = []
+    for a in soup.find_all("a", href=True):
+        href = str(a.get("href") or "").strip()
+        if not href:
+            continue
+        if _PLAYDRIVE_RE.match(href) and href not in watch_urls:
+            watch_urls.append(href)
+    if not watch_urls:
+        for m_pd in _PLAYDRIVE_RE.findall(html or ""):
+            if m_pd not in watch_urls:
+                watch_urls.append(m_pd)
+    if watch_urls:
+        info["watch_url"] = watch_urls[0]
+        info["embeds"] = [{"host": urlparse(u).netloc.lower() or "playdrive.vip", "url": u} for u in watch_urls]
 
     desc_meta = soup.select_one("meta[name='description'], meta[property='og:description']")
     if desc_meta and desc_meta.get("content"):
@@ -203,6 +222,26 @@ def parse_detail(html: str, detail_url: str, base_url: str = MOVIESDRIVE_MIRRORS
         info["quality"] = q
 
     return info
+
+
+def fetch_playdrive_embed(detail_url: str, *, timeout: float = 10.0) -> Optional[str]:
+    """Fetch a MoviesDrive detail page and extract its native PlayDrive embed URL (https://playdrive.vip/e/...)."""
+    if not detail_url:
+        return None
+    try:
+        r = requests.get(
+            detail_url,
+            headers={"User-Agent": DEFAULT_UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+            timeout=timeout,
+            allow_redirects=True,
+        )
+        if r.status_code != 200 or not r.text:
+            return None
+        dinfo = parse_detail(r.text, detail_url)
+        return dinfo.get("watch_url")
+    except Exception as exc:
+        logger.debug("MoviesDrive PlayDrive fetch failed for %s: %s", detail_url, exc)
+        return None
 
 
 def iter_catalog(

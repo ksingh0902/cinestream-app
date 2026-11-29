@@ -8,6 +8,7 @@ import {
 } from '../types';
 
 export const PERMITTED_IFRAME_HOSTS = [
+  'playdrive.vip',
   'embed.vidsrc.si',
   'vidsrc.si',
   'vidsrc.pm',
@@ -47,8 +48,8 @@ export function providerSupportsTelemetry(server?: StreamServer | null): boolean
   if (!server) return false;
   const url = (server.url || '').toLowerCase();
   const label = (server.label || '').toLowerCase();
-  // FilmU / Vidly does not expose postMessage telemetry
-  if (url.includes('filmu') || label.includes('filmu') || url.includes('vidly.pro')) {
+  // FilmU / Vidly / PlayDrive do not expose custom postMessage telemetry
+  if (url.includes('filmu') || label.includes('filmu') || url.includes('vidly.pro') || url.includes('playdrive.')) {
     return false;
   }
   return true;

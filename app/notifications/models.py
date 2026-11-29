@@ -54,6 +54,16 @@ class SyncRunReport:
     warnings: List[str] = field(default_factory=list)
     error_summary: Optional[str] = None
     catalogue_total: Optional[int] = None
+    added_movies: List[str] = field(default_factory=list)
+    added_series: List[str] = field(default_factory=list)
+
+    @property
+    def total_movies_added(self) -> int:
+        return len(self.added_movies)
+
+    @property
+    def total_series_added(self) -> int:
+        return len(self.added_series)
 
     @property
     def total_new(self) -> int:
@@ -153,6 +163,8 @@ def build_sync_run_report(
     run_id: Optional[str] = None,
     fatal_error: Optional[str] = None,
     catalogue_total: Optional[int] = None,
+    added_movies: Optional[Sequence[str]] = None,
+    added_series: Optional[Sequence[str]] = None,
 ) -> SyncRunReport:
     source_list = list(sources)
     overall = compute_overall_status(source_list, fatal_error=fatal_error)
@@ -175,4 +187,6 @@ def build_sync_run_report(
         warnings=warnings,
         error_summary=fatal_error,
         catalogue_total=catalogue_total,
+        added_movies=list(added_movies or []),
+        added_series=list(added_series or []),
     )

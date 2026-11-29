@@ -97,7 +97,34 @@ class TestNtfyNotifications(unittest.TestCase):
         self.assertIn("MoviesDrive", out)
         self.assertIn("FlixMovie", out)
         self.assertIn("Catalogue total: 16,353", out)
+        self.assertIn("Overall Movies Added:", out)
+        self.assertIn("Overall Series Added:", out)
         mock_post.assert_not_called()
+
+    def test_03_added_titles_and_overall_movie_series_counts_at_end_and_split(self):
+        rep = self._sample()
+        rep.added_movies = ["Jeevan Bheema Yojana (2026)", "Yeh Prem Mol Liya (2026)", "Nightborn (2026)"]
+        rep.added_series = ["The Hunting Wives (2025)", "Bhedh: Sach Ki Keemat (Season 1)"]
+
+        notifier = NtfyNotifier(NtfyConfig(enabled=False))
+        formatted = notifier.format_sync_report(rep)
+        self.assertIn("NEWLY ADDED TO CINEMY", formatted)
+        self.assertIn("• Jeevan Bheema Yojana (2026)", formatted)
+        self.assertIn("• The Hunting Wives (2025)", formatted)
+        self.assertIn("Overall Movies Added: 3", formatted)
+        self.assertIn("Overall Series Added: 2", formatted)
+        # Overall counts appear after the newly added titles list
+        self.assertGreater(formatted.index("Overall Movies Added: 3"), formatted.index("• The Hunting Wives (2025)"))
+
+        # Verify multi-message splitting preserves every title and keeps overall counts on the last message
+        small_notifier = NtfyNotifier(NtfyConfig(enabled=False), max_message_length=350)
+        parts = small_notifier.split_report_messages(rep)
+        self.assertGreater(len(parts), 1)
+        joined = "\n".join(parts)
+        for title in rep.added_movies + rep.added_series:
+            self.assertIn(title, joined)
+        self.assertIn("Overall Movies Added: 3", parts[-1])
+        self.assertIn("Overall Series Added: 2", parts[-1])
 
 
 if __name__ == "__main__":
