@@ -27,6 +27,11 @@ export interface MovieItem {
   latest_quality_transition?: string | null;
   best_quality?: string | null;
   upgradeBadge?: string | null;
+  backdrop_url?: string | null;
+  hero_position?: number;
+  hero_role?: string;
+  hero_reason?: string;
+  hero_score?: number;
 }
 
 export interface CatalogResponse {
@@ -41,6 +46,14 @@ export interface DiscoveryResponse {
   total: number;
   items: MovieItem[];
   window_months: number;
+}
+
+export interface HeroResponse {
+  total: number;
+  items: MovieItem[];
+  mode: 'editorial_hero';
+  date_key?: string;
+  candidate_count?: number;
 }
 
 export interface TrendingResponse {

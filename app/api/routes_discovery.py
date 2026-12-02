@@ -5,6 +5,11 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from ..discovery.hero import (
+    DEFAULT_HERO_LIMIT,
+    MAX_HERO_LIMIT,
+    get_hero_titles,
+)
 from ..discovery.popular import (
     DEFAULT_EVERGREEN_LIMIT,
     MAX_EVERGREEN_LIMIT,
@@ -58,6 +63,14 @@ def _resolve_authenticated_viewer_key(request: Request) -> str:
     if not username:
         raise HTTPException(status_code=401, detail="Authentication required")
     return f"{role.lower()}:{username.lower()}"
+
+
+@router.get("/api/discovery/hero")
+def discovery_hero(
+    limit: int = Query(default=DEFAULT_HERO_LIMIT, ge=1, le=MAX_HERO_LIMIT),
+):
+    """Dedicated 7-slide OTT Hero discovery showcase (daily snapshot, bounded 1..7)."""
+    return get_hero_titles(limit=limit)
 
 
 @router.get("/api/discovery/trending")

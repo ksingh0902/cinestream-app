@@ -20,16 +20,16 @@ interface CatalogFilterBarProps {
 
 const COMMON_GENRES = [
   'Action', 'Comedy', 'Drama', 'Thriller', 'Horror', 'Romance',
-  'Crime', 'Mystery', 'Sci-fi', 'Animation', 'Bollywood', 'Hollywood', 'Punjabi'
+  'Crime', 'Mystery', 'Sci-fi', 'Animation', 'Bollywood', 'Hollywood', 'Punjabi', 'Korean'
 ];
 
-const COMMON_LANGUAGES = ['Hindi', 'English', 'Punjabi', 'Tamil', 'Telugu'];
+const COMMON_LANGUAGES = ['Hindi', 'English', 'Punjabi', 'Korean', 'Tamil', 'Telugu'];
 
 const COMMON_QUALITIES = ['4K', '1080p', '720p', 'HD'];
 
 const SORT_OPTIONS = [
-  { value: 'recent', label: 'Default: Recommended' },
-  { value: 'first_added', label: 'Newest Added' },
+  { value: 'first_added', label: 'Default: Newest Added' },
+  { value: 'recent', label: 'Recommended' },
   { value: 'recently_upgraded', label: 'Recently Upgraded' },
   { value: 'year', label: 'Release Year: Newest First' },
   { value: 'quality', label: 'Highest Available Quality' },
@@ -46,7 +46,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
   totalCount,
 }) => {
   const hasActiveFilters = Boolean(
-    filters.genre || filters.year || filters.language || filters.quality || (filters.sort && filters.sort !== 'recent')
+    filters.genre || filters.year || filters.language || filters.quality || (filters.sort && filters.sort !== 'first_added')
   );
 
   return (
@@ -128,7 +128,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
           <select
             id="filter-sort"
             className="filter-select"
-            value={filters.sort || 'recent'}
+            value={filters.sort || 'first_added'}
             onChange={(e) => onChangeFilter('sort', e.target.value)}
           >
             {SORT_OPTIONS.map((opt) => (

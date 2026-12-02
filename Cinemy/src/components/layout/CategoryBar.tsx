@@ -66,6 +66,7 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
             'Action',
             'Bollywood',
             'South Special',
+            'Korean',
             'Comedy',
             'Drama',
             'Thriller',

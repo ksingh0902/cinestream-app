@@ -1,45 +1,53 @@
 """Trending Now discovery engine for CINEMY.
 
-Supports:
-1. Real aggregate viewer activity (when a `viewer_activity` table exists and has recent events),
-   weighting unique viewers, capped per-viewer plays, watch completion quality, and time-decay recency.
-2. Deterministic `fallback_trending` ranking using verified catalogue signals (rating, recent release,
-   quality tier, quality upgrades, and multi-source availability) when server-side activity data is
-   absent or insufficient.
+OTT-grade deterministic Trending ranking (50 titles, daily snapshot):
+1. Real aggregate viewer activity (when `viewer_activity` exists and has recent events),
+   weighting unique viewers, capped per-viewer plays, watch completion, and continuous time-decay.
+2. Verified catalogue momentum signals (`first_added_at` time-decay, recent release year,
+   1-vote-capped rating quality, print quality tier, recent quality upgrades, multi-source presence),
+   with stale-classic dampening so old 2000s classics stay in Evergreen rather than Trending.
+3. Controlled deterministic daily rotation with anti-repetition (prevents yesterday's #1
+   from staying permanently pinned while keeping ranking score as primary authority).
+4. Daily snapshot caching controlled by `TRENDING_REFRESH_INTERVAL` (read-only against DB).
 """
 from __future__ import annotations
 
-import hashlib
 import math
-import re
 import sqlite3
-import threading
 import time
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any, Optional
 
-from ..api.routes_catalog import (
-    ADULT_EXCLUSION_SQL,
-    _format_row,
-    _normalized_title,
-    _source_priority,
-    get_db_connection,
-    is_movie_available_on_primary_sources,
+from .ranking import (
+    ANIMATION_EXCLUSION_SQL,
+    KOLKATA_TZ,
+    TRENDING_REFRESH_INTERVAL,
+    RankingSnapshotCache,
+    deterministic_unit,
+    is_animated_row,
+    is_discovery_eligible,
+    is_playable_candidate,
+    parse_rating,
+    parse_year,
+    previous_day_key,
+    recency_decay_weight,
 )
 
-TRENDING_CACHE_TTL = 120.0
+
+def _rc():
+    from ..api import routes_catalog
+    return routes_catalog
+
+# Backwards-compatible aliases & constants
+TRENDING_CACHE_TTL = float(TRENDING_REFRESH_INTERVAL)
 TRENDING_CACHE_MAX = 32
 DEFAULT_TRENDING_LIMIT = 50
 MAX_TRENDING_LIMIT = 50
 
-_IST_FALLBACK_TZ = timezone(timedelta(hours=5, minutes=30))
-try:
-    from zoneinfo import ZoneInfo
-
-    _KOLKATA_TZ = ZoneInfo("Asia/Kolkata")
-except Exception:
-    _KOLKATA_TZ = _IST_FALLBACK_TZ
+_is_animated_row = is_animated_row
+_parse_rating = parse_rating
+_parse_year = parse_year
 
 # Repeating 10-slot pattern: 50% core strong, 30% rising discovery, 20% controlled daily rotation
 _DAILY_TIER_PATTERN = (
@@ -55,81 +63,39 @@ _DAILY_TIER_PATTERN = (
     "rotation",
 )
 
+_trending_snapshot_cache = RankingSnapshotCache(
+    max_entries=TRENDING_CACHE_MAX,
+    ttl_seconds=TRENDING_CACHE_TTL,
+)
+
+
+def invalidate_trending_cache() -> None:
+    _trending_snapshot_cache.clear()
+
 
 def get_trending_day_key(date_override: Optional[str] = None) -> str:
     """Return the canonical YYYY-MM-DD calendar date in Asia/Kolkata for daily rotation."""
     if date_override and str(date_override).strip():
         return str(date_override).strip()
-    return datetime.now(_KOLKATA_TZ).strftime("%Y-%m-%d")
+    return datetime.now(KOLKATA_TZ).strftime("%Y-%m-%d")
 
 
 def _daily_rotation_unit(day_key: str, canonical_key: tuple[str, str, int]) -> float:
     """Return a deterministic float in [0.0, 1.0) seeded by Asia/Kolkata calendar date + canonical title."""
-    seed_str = f"cinemy-trending:{day_key}:{canonical_key[0]}|{canonical_key[1]}|{canonical_key[2]}"
-    digest = hashlib.sha256(seed_str.encode("utf-8")).digest()
-    return int.from_bytes(digest[:8], "big") / float(1 << 64)
-
-ANIMATION_EXCLUSION_SQL = (
-    "LOWER(COALESCE(genres, '')) NOT LIKE '%animation%' "
-    "AND LOWER(COALESCE(genres, '')) NOT LIKE '%animated%' "
-    "AND LOWER(COALESCE(genres, '')) NOT LIKE '%anime%' "
-    "AND LOWER(COALESCE(genres, '')) NOT LIKE '%cartoon%'"
-)
-
-
-def _is_animated_row(row: dict[str, Any]) -> bool:
-    """Detect animated titles using catalogue metadata (genres / media_type)."""
-    genres_raw = str(row.get("genres") or "").lower()
-    media_type = str(row.get("media_type") or "").lower()
-    combined = f"{genres_raw} {media_type}"
-    return any(tok in combined for tok in ("animation", "animated", "anime", "cartoon"))
-
-_trending_cache: dict[tuple, tuple[float, dict[str, Any]]] = {}
-_trending_cache_lock = threading.Lock()
-
-
-def invalidate_trending_cache() -> None:
-    with _trending_cache_lock:
-        _trending_cache.clear()
-
-
-def _parse_rating(row: dict[str, Any]) -> float:
-    try:
-        if row.get("rating") is not None:
-            val = float(row["rating"])
-            if 0.0 < val <= 10.0:
-                return val
-        imdb_str = str(row.get("imdb") or "")
-        m = re.search(r"(\d+(?:\.\d+)?)", imdb_str)
-        if m:
-            val = float(m.group(1))
-            if 0.0 < val <= 10.0:
-                return val
-    except Exception:
-        pass
-    return 0.0
-
-
-def _parse_year(row: dict[str, Any]) -> int:
-    try:
-        y = str(row.get("year") or "").strip()
-        if y.isdigit() and len(y) == 4:
-            return int(y)
-    except Exception:
-        pass
-    return 0
+    identity = f"{canonical_key[0]}|{canonical_key[1]}|{canonical_key[2]}"
+    return deterministic_unit("trending", day_key, identity)
 
 
 def _quality_score(row: dict[str, Any]) -> float:
     q = f"{row.get('best_quality') or ''} {row.get('quality') or ''}".lower()
     if "4k" in q or "2160" in q:
-        return 12.0
+        return 10.0
     if "bluray" in q or "bdrip" in q or "1080" in q or "fhd" in q or "web-dl" in q:
-        return 9.0
+        return 8.0
     if "720" in q or "hd" in q:
-        return 6.0
+        return 5.0
     if "hindi" in q or "punjabi" in q:
-        return 4.0
+        return 3.0
     return 0.0
 
 
@@ -143,13 +109,18 @@ def _has_activity_table(conn: sqlite3.Connection) -> bool:
         return False
 
 
-def _score_from_activity(conn: sqlite3.Connection, window_days: int = 14) -> dict[int, float]:
+def _score_from_activity(
+    conn: sqlite3.Connection,
+    window_days: int = 14,
+    *,
+    now_ts: Optional[int] = None,
+) -> dict[int, float]:
     """
     Aggregate real viewer activity events into a deterministic Trending score per movie_id.
-    Prevents a single viewer from dominating by weighting unique viewers strongly and capping
-    per-viewer play counts, while rewarding watch completion and recent momentum.
+    Uses continuous time-decay (today=1.0, 3d=0.5, 9d=0.25) so recent momentum strongly
+    outranks stale activity, while capping per-viewer plays so one user cannot dominate.
     """
-    now = int(time.time())
+    now = int(now_ts if now_ts is not None else time.time())
     cutoff = now - (max(1, window_days) * 86400)
     rows = conn.execute(
         """
@@ -165,7 +136,6 @@ def _score_from_activity(conn: sqlite3.Connection, window_days: int = 14) -> dic
     if not rows:
         return {}
 
-    # Track per-(movie, viewer) stats so one user looping a title has bounded impact
     per_movie_viewers: dict[int, dict[str, dict[str, float]]] = defaultdict(dict)
     for r in rows:
         mid = int(r["movie_id"])
@@ -173,8 +143,7 @@ def _score_from_activity(conn: sqlite3.Connection, window_days: int = 14) -> dic
         if not vid:
             continue
         age_days = max(0.0, (now - int(r["created_at"] or now)) / 86400.0)
-        # Exponential-style time decay: today=1.0, 3 days ago=0.5, 9 days ago=0.25
-        recency_weight = 1.0 / (1.0 + age_days / 3.0)
+        recency_weight = recency_decay_weight(age_days, half_life_days=3.0)
         watched = float(r["watched_seconds"] or 0.0)
         duration = float(r["duration_seconds"] or 0.0)
         completion = min(1.0, watched / duration) if duration > 0 else (0.5 if watched >= 60 else 0.25)
@@ -196,14 +165,12 @@ def _score_from_activity(conn: sqlite3.Connection, window_days: int = 14) -> dic
         unique_viewers = len(viewer_map)
         total_score = 0.0
         for stats in viewer_map.values():
-            # Unique viewer base (4.0) + capped repeat play signal + completion quality, scaled by recency
             viewer_contrib = (
                 4.0
                 + math.log1p(stats["plays"]) * 1.5
                 + stats["best_completion"] * 2.5
             ) * stats["best_recency"]
             total_score += viewer_contrib
-        # Bonus for breadth of distinct viewers
         total_score += math.log1p(unique_viewers) * 2.0
         scores[mid] = round(total_score, 4)
     return scores
@@ -211,44 +178,85 @@ def _score_from_activity(conn: sqlite3.Connection, window_days: int = 14) -> dic
 
 def _fallback_trending_score(row: dict[str, Any], mirror_count: int, now_ts: int) -> float:
     """
-    Deterministic fallback trending score using verified catalogue signals.
-    Distinct from Recently Added: prioritizes critically acclaimed, high-quality,
-    multi-source recent releases rather than raw crawl insertion order.
+    Deterministic OTT Trending score using verified catalogue signals:
+      1. Rating quality (up to 34 pts; >9.5 capped at 28 pts to guard against 1-vote noise)
+      2. Release recency momentum (up to 22 pts; strongly favors 2024-2026)
+      3. Recent addition momentum (`first_added_at` / `updated_at` time-decay, up to 18 pts)
+      4. Print quality tier (up to 10 pts) + recent quality upgrade boost (up to 10 pts)
+      5. Multi-source catalogue availability (up to 6 pts) + primary source signal (up to 3 pts)
+      6. Stale-classic dampening (-10 pts for pre-2022 titles without recent addition/upgrade)
     """
-    rating = _parse_rating(row)
-    year = _parse_year(row)
+    rating = parse_rating(row)
+    year = parse_year(row)
     q_score = _quality_score(row)
 
-    # Strong rating signal (up to 40 pts)
-    rating_pts = (rating / 10.0) * 40.0 if rating > 0 else 12.0
+    # 1. Rating quality with 1-vote noise cap (up to 34 pts)
+    if rating <= 0.0:
+        rating_pts = 10.0
+    elif rating > 9.5:
+        rating_pts = 28.0
+    else:
+        rating_pts = min(34.0, (rating / 9.5) * 34.0)
 
-    # Release recency momentum (up to 24 pts; prefers 2024-2026)
+    # 2. Release recency momentum (up to 22 pts; hot/recent releases lead Trending)
     if year >= 2026:
-        year_pts = 24.0
+        year_pts = 22.0
     elif year == 2025:
-        year_pts = 20.0
+        year_pts = 18.0
     elif year == 2024:
-        year_pts = 15.0
+        year_pts = 12.0
     elif year == 2023:
-        year_pts = 10.0
-    elif year >= 2020:
         year_pts = 6.0
     else:
-        year_pts = 2.0
+        year_pts = 0.0
 
-    # Recent verified quality upgrade boost (up to 8 pts)
+    # 3. Recent catalogue addition momentum with smooth time decay (half-life = 5 days, up to 18 pts)
+    added_ts = int(row.get("first_added_at") or row.get("updated_at") or 0)
+    addition_pts = 0.0
+    if added_ts > 0 and now_ts >= added_ts:
+        added_age_days = (now_ts - added_ts) / 86400.0
+        if added_age_days <= 45.0:
+            addition_pts = 18.0 * recency_decay_weight(added_age_days, half_life_days=5.0)
+
+    # 4. Recent verified quality upgrade boost (up to 10 pts, decays over 60 days)
     upgrade_pts = 0.0
     upg_at = row.get("last_quality_upgrade_at")
-    if upg_at and (now_ts - int(upg_at)) <= 90 * 86400:
-        upgrade_pts = 8.0
+    if upg_at:
+        upg_age_days = max(0.0, (now_ts - int(upg_at)) / 86400.0)
+        if upg_age_days <= 60.0:
+            upgrade_pts = 10.0 * recency_decay_weight(upg_age_days, half_life_days=14.0)
 
-    # Multi-source catalogue availability boost (capped at +6 pts so duplicate mirrors never dominate)
+    # 5. Multi-source catalogue availability boost (capped at +6 pts)
     mirror_pts = min(6.0, max(0, mirror_count - 1) * 3.0)
 
-    # Slight preference for primary streaming sources
-    src_pts = max(0.0, 3.0 - _source_priority(row.get("source")) * 0.8)
+    # 6. Slight preference for primary streaming sources
+    src_pts = max(0.0, 3.0 - _rc()._source_priority(row.get("source")) * 0.6)
 
-    return round(rating_pts + year_pts + q_score + upgrade_pts + mirror_pts + src_pts, 4)
+    # 7. Stale-classic dampening: old pre-2022 titles without recent addition/upgrade belong in Evergreen
+    stale_penalty = 0.0
+    if 0 < year <= 2021 and addition_pts < 4.0 and upgrade_pts < 2.0:
+        stale_penalty = -10.0
+
+    return round(
+        rating_pts + year_pts + addition_pts + q_score + upgrade_pts + mirror_pts + src_pts + stale_penalty,
+        4,
+    )
+
+
+def _compute_core_ranking(
+    core_pool: list[tuple[float, int, tuple[str, str, int], dict[str, Any]]],
+    day_key: str,
+    anti_rep_penalties: Optional[dict[tuple[str, str, int], float]] = None,
+) -> list[tuple[float, int, tuple[str, str, int], dict[str, Any]]]:
+    penalties = anti_rep_penalties or {}
+    return sorted(
+        core_pool,
+        key=lambda e: (
+            -(e[0] + (_daily_rotation_unit(day_key, e[2]) - 0.5) * 6.5 - penalties.get(e[2], 0.0)),
+            e[1],
+            -(int(e[3].get("id") or 0)),
+        ),
+    )
 
 
 def _apply_daily_rotation(
@@ -257,11 +265,11 @@ def _apply_daily_rotation(
     day_key: str,
 ) -> list[tuple[float, int, tuple[str, str, int], dict[str, Any]]]:
     """
-    Apply deterministic daily rotation over base-ranked deduplicated candidates:
-      - ~50% core strong candidates (top relevance band with gentle daily order rotation)
-      - ~30% rising discovery candidates (mid relevance band with stronger daily rotation)
-      - ~20% controlled freshness candidates (remaining qualified pool)
-    Fully reproducible for a given Asia/Kolkata YYYY-MM-DD date; never uses random().
+    Apply controlled deterministic daily rotation + anti-repetition over base-ranked candidates:
+      - ~50% core strong candidates (top relevance band with gentle daily movement + anti-#1 pin)
+      - ~30% rising discovery candidates (mid relevance band with stronger daily movement)
+      - ~20% controlled freshness candidates (qualified discovery pool)
+    Ranking score remains the primary authority; never uses random().
     """
     n = len(ranked_entries)
     if n <= 1 or limit <= 0:
@@ -277,18 +285,21 @@ def _apply_daily_rotation(
     rising_pool = ranked_entries[core_pool_end:rising_pool_end]
     rotation_pool = ranked_entries[rising_pool_end:]
 
-    core_ranked = sorted(
-        core_pool,
-        key=lambda e: (
-            -(e[0] + (_daily_rotation_unit(day_key, e[2]) - 0.5) * 8.0),
-            e[1],
-            -(int(e[3].get("id") or 0)),
-        ),
-    )
+    # Anti-repetition: gently nudge yesterday's top-3 so the same title doesn't stay permanently glued at #1
+    anti_rep: dict[tuple[str, str, int], float] = {}
+    prev_day = previous_day_key(day_key)
+    if prev_day and len(core_pool) >= 4:
+        prev_core = _compute_core_ranking(core_pool, prev_day)
+        if prev_core:
+            anti_rep[prev_core[0][2]] = 5.5
+        for runner_up in prev_core[1:3]:
+            anti_rep[runner_up[2]] = 2.5
+
+    core_ranked = _compute_core_ranking(core_pool, day_key, anti_rep_penalties=anti_rep)
     rising_ranked = sorted(
         rising_pool,
         key=lambda e: (
-            -(e[0] + _daily_rotation_unit(day_key, e[2]) * 16.0),
+            -(e[0] + _daily_rotation_unit(day_key, e[2]) * 14.0),
             e[1],
             -(int(e[3].get("id") or 0)),
         ),
@@ -296,7 +307,7 @@ def _apply_daily_rotation(
     rotation_ranked = sorted(
         rotation_pool,
         key=lambda e: (
-            -(e[0] * 0.35 + _daily_rotation_unit(day_key, e[2]) * 32.0),
+            -(e[0] * 0.40 + _daily_rotation_unit(day_key, e[2]) * 28.0),
             e[1],
             -(int(e[3].get("id") or 0)),
         ),
@@ -338,22 +349,22 @@ def _deduplicate_and_rank(
     day_key: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """
-    Deduplicate across yomovies/dooflix/ask4movie/movies7 by canonical normalized (title, year, is_series).
-    Prefers higher score, breaking close ties by established CINEMY source priority.
-    Excludes animated titles via catalogue metadata.
-    When `day_key` is provided, applies deterministic daily rotation over the base-ranked pool.
+    Deduplicate across all sources by canonical normalized (title, year, is_series).
+    Excludes animated and unplayable rows.
+    Applies controlled deterministic daily rotation when `day_key` is provided.
     """
+    rc = _rc()
     dedup: dict[tuple[str, str, int], tuple[float, int, tuple[str, str, int], dict[str, Any]]] = {}
     for score, row in scored_rows:
-        if _is_animated_row(row):
+        if not is_discovery_eligible(row):
             continue
-        if row.get("source") == "movies7" and is_movie_available_on_primary_sources(row.get("title"), row.get("year")):
+        if row.get("source") == "movies7" and rc.is_movie_available_on_primary_sources(row.get("title"), row.get("year")):
             continue
-        nt = _normalized_title(row.get("title")) or f"id:{row.get('id')}"
+        nt = rc._normalized_title(row.get("title")) or f"id:{row.get('id')}"
         yr = str(row.get("year") or "").strip()
         is_s = 1 if row.get("is_series") else 0
         key = (nt, yr, is_s)
-        prio = _source_priority(row.get("source"))
+        prio = rc._source_priority(row.get("source"))
 
         existing = dedup.get(key)
         if existing is None:
@@ -371,7 +382,7 @@ def _deduplicate_and_rank(
         ordered = _apply_daily_rotation(ordered, limit=limit, day_key=day_key)
     else:
         ordered = ordered[:limit]
-    return [_format_row(row) for _, _, _, row in ordered]
+    return [rc._format_row(row) for _, _, _, row in ordered]
 
 
 def get_trending_titles(
@@ -379,40 +390,41 @@ def get_trending_titles(
     window_days: int = 14,
     *,
     date_key: Optional[str] = None,
+    now_ts: Optional[int] = None,
 ) -> dict[str, Any]:
     """
-    Return bounded daily-rotating Trending Now items (1..50), cached per Asia/Kolkata day for 120s.
-    Always computes and caches the full 50-title daily pool first, then slices `[:limit]` so
-    `limit=18` is always identical to the first 18 titles of `limit=50` (seamless 18 -> 50 expansion).
+    Return bounded daily-rotating Trending Now items (1..50), cached as a daily snapshot
+    (`TRENDING_REFRESH_INTERVAL`). Always computes the full 50-title daily snapshot first,
+    then slices `[:limit]` so `limit=18` matches the first 18 items of `limit=50`.
     """
     limit = min(MAX_TRENDING_LIMIT, max(1, int(limit)))
     window_days = min(90, max(1, int(window_days)))
     day_key = get_trending_day_key(date_key)
-    cache_key = (window_days, day_key)
+    cache_key = ("trending", window_days, day_key)
 
-    now_mono = time.monotonic()
-    with _trending_cache_lock:
-        cached = _trending_cache.get(cache_key)
-        if cached and (now_mono - cached[0] < TRENDING_CACHE_TTL):
-            sliced = cached[1]["items"][:limit]
+    if now_ts is None:
+        cached = _trending_snapshot_cache.get(cache_key)
+        if cached is not None:
+            sliced = cached["items"][:limit]
             return {
                 "items": sliced,
                 "total": len(sliced),
-                "mode": cached[1]["mode"],
-                "is_fallback": cached[1]["is_fallback"],
+                "mode": cached["mode"],
+                "is_fallback": cached["is_fallback"],
             }
 
-    now_ts = int(time.time())
+    effective_now = int(now_ts if now_ts is not None else time.time())
     mode = "fallback_trending"
     is_fallback = True
     items: list[dict[str, Any]] = []
     pool_limit = MAX_TRENDING_LIMIT
 
-    with get_db_connection() as conn:
-        # 1. Try real aggregate activity signals if viewer_activity exists
+    rc = _rc()
+    with rc.get_db_connection() as conn:
+        # 1. Real aggregate viewer activity (when viewer_activity table exists and has events)
         activity_scores: dict[int, float] = {}
         if _has_activity_table(conn):
-            activity_scores = _score_from_activity(conn, window_days=window_days)
+            activity_scores = _score_from_activity(conn, window_days=window_days, now_ts=effective_now)
 
         if activity_scores:
             top_ids = [
@@ -425,58 +437,67 @@ def get_trending_titles(
                 WHERE id IN ({placeholders})
                   AND title IS NOT NULL AND title != ''
                   AND (COALESCE(poster, poster_url, '') != '' AND poster NOT LIKE '%logo.png%')
-                  AND ({ADULT_EXCLUSION_SQL})
+                  AND ({rc.ADULT_EXCLUSION_SQL})
                   AND ({ANIMATION_EXCLUSION_SQL})
                 """,
                 top_ids,
             ).fetchall()
             scored_act = [(activity_scores[int(r["id"])], dict(r)) for r in rows]
-            items = _deduplicate_and_rank(scored_act, limit=pool_limit)
+            # Keep activity-driven order primary (do not scramble small activity sets)
+            items = _deduplicate_and_rank(scored_act, limit=pool_limit, day_key=None)
             if len(items) >= min(limit, 4):
                 mode = "activity"
                 is_fallback = False
 
-        # 2. Deterministic fallback trending using verified catalogue signals (bounded query <= 450 rows)
+        # 2. Deterministic catalogue-signal trending (bounded queries, recent releases + fresh additions)
         if len(items) < pool_limit:
             existing_keys = {
-                (_normalized_title(m.get("title")), str(m.get("year") or "").strip(), 1 if m.get("is_series") else 0)
+                (rc._normalized_title(m.get("title")), str(m.get("year") or "").strip(), 1 if m.get("is_series") else 0)
                 for m in items
             }
+            recent_cutoff = effective_now - (45 * 86400)
             candidate_rows = conn.execute(
                 f"""
                 SELECT * FROM movies
                 WHERE title IS NOT NULL AND title != ''
                   AND (COALESCE(poster, poster_url, '') != '' AND poster NOT LIKE '%logo.png%')
-                  AND ({ADULT_EXCLUSION_SQL})
+                  AND ({rc.ADULT_EXCLUSION_SQL})
                   AND ({ANIMATION_EXCLUSION_SQL})
                   AND (
                       CAST(COALESCE(NULLIF(year, ''), '0') AS INT) >= 2023
-                      OR COALESCE(rating, 0) >= 7.0
+                      OR COALESCE(first_added_at, updated_at, 0) >= ?
                       OR last_quality_upgrade_at IS NOT NULL
+                      OR COALESCE(rating, 0) >= 7.0
                   )
                 ORDER BY
+                    CASE
+                        WHEN CAST(COALESCE(NULLIF(year, ''), '0') AS INT) >= 2024 THEN 0
+                        WHEN COALESCE(first_added_at, updated_at, 0) >= ? THEN 1
+                        WHEN last_quality_upgrade_at IS NOT NULL THEN 2
+                        ELSE 3
+                    END ASC,
                     COALESCE(rating, CAST(REPLACE(REPLACE(COALESCE(imdb, ''), 'IMDb: ', ''), '★ ', '') AS REAL), 0) DESC,
-                    CAST(COALESCE(NULLIF(year, ''), '0') AS INT) DESC,
+                    COALESCE(first_added_at, updated_at, 0) DESC,
                     id DESC
-                LIMIT 450
-                """
+                LIMIT 500
+                """,
+                (recent_cutoff, recent_cutoff),
             ).fetchall()
 
-            # Count mirrors across sources for each canonical title (without letting mirrors duplicate)
             mirror_counts: dict[tuple[str, str], int] = defaultdict(int)
             raw_dicts = [dict(r) for r in candidate_rows]
             for d in raw_dicts:
-                mirror_counts[(_normalized_title(d.get("title")), str(d.get("year") or "").strip())] += 1
+                mirror_counts[(rc._normalized_title(d.get("title")), str(d.get("year") or "").strip())] += 1
 
             scored_fb: list[tuple[float, dict[str, Any]]] = []
             for d in raw_dicts:
-                nt = _normalized_title(d.get("title"))
+                nt = rc._normalized_title(d.get("title"))
                 yr = str(d.get("year") or "").strip()
                 is_s = 1 if d.get("is_series") else 0
                 if (nt, yr, is_s) in existing_keys:
                     continue
                 mc = mirror_counts[(nt, yr)]
-                scored_fb.append((_fallback_trending_score(d, mc, now_ts), d))
+                scored_fb.append((_fallback_trending_score(d, mc, effective_now), d))
 
             needed = pool_limit - len(items)
             fb_items = _deduplicate_and_rank(scored_fb, limit=needed, day_key=day_key)
@@ -489,11 +510,8 @@ def get_trending_titles(
         "is_fallback": is_fallback,
     }
 
-    with _trending_cache_lock:
-        if len(_trending_cache) >= TRENDING_CACHE_MAX:
-            oldest = min(_trending_cache, key=lambda k: _trending_cache[k][0])
-            _trending_cache.pop(oldest, None)
-        _trending_cache[cache_key] = (now_mono, full_result)
+    if now_ts is None:
+        _trending_snapshot_cache.set(cache_key, full_result)
 
     sliced = full_result["items"][:limit]
     return {

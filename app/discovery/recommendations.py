@@ -17,21 +17,23 @@ import time
 from collections import defaultdict
 from typing import Any, Optional
 
-from ..api.routes_catalog import (
-    ADULT_EXCLUSION_SQL,
-    _format_row,
-    _normalized_title,
-    _source_priority,
-    get_db_connection,
-    is_movie_available_on_primary_sources,
-)
-from .trending import (
-    _has_activity_table,
-    _parse_rating,
-    _parse_year,
-    get_trending_titles,
+from .ranking import (
+    has_activity_table as _has_activity_table,
+    parse_rating as _parse_rating,
+    parse_year as _parse_year,
 )
 from .popular import get_evergreen_titles
+
+
+def _rc():
+    from ..api import routes_catalog
+    return routes_catalog
+
+
+def get_trending_titles(*args, **kwargs):
+    from .trending import get_trending_titles as _get_trending_titles
+
+    return _get_trending_titles(*args, **kwargs)
 
 REC_CACHE_TTL = 120.0
 REC_CACHE_MAX = 128
@@ -285,7 +287,8 @@ def get_recommended_titles(
         if cached and (now_mono - cached[0] < REC_CACHE_TTL):
             return cached[1]
 
-    with get_db_connection() as conn:
+    rc = _rc()
+    with rc.get_db_connection() as conn:
         # 1. Gather strictly server-side per-viewer history (if viewer_activity exists)
         srv_weights, srv_excludes = _load_server_viewer_history(conn, viewer_key)
 
@@ -296,7 +299,7 @@ def get_recommended_titles(
             # New user with no watch history -> Evergreen Picks (distinct from Trending Now)
             trending_now = get_trending_titles(limit=limit)
             trending_ids = [int(m["id"]) for m in trending_now.get("items", []) if m.get("id")]
-            trending_titles = {_normalized_title(m.get("title")) for m in trending_now.get("items", []) if _normalized_title(m.get("title"))}
+            trending_titles = {rc._normalized_title(m.get("title")) for m in trending_now.get("items", []) if rc._normalized_title(m.get("title"))}
             ev = get_evergreen_titles(
                 limit=limit,
                 exclude_ids=list(all_exclude_ids | set(trending_ids)),
@@ -326,7 +329,7 @@ def get_recommended_titles(
         if not seed_rows:
             trending_now = get_trending_titles(limit=limit)
             trending_ids = [int(m["id"]) for m in trending_now.get("items", []) if m.get("id")]
-            trending_titles = {_normalized_title(m.get("title")) for m in trending_now.get("items", []) if _normalized_title(m.get("title"))}
+            trending_titles = {rc._normalized_title(m.get("title")) for m in trending_now.get("items", []) if rc._normalized_title(m.get("title"))}
             ev = get_evergreen_titles(
                 limit=limit,
                 exclude_ids=list(all_exclude_ids | set(trending_ids)),
@@ -344,13 +347,13 @@ def get_recommended_titles(
 
         # Track normalized titles of all watched/excluded items so mirror copies are also excluded
         excluded_norm_titles: set[str] = {
-            _normalized_title(r.get("title")) for r in seed_rows if _normalized_title(r.get("title"))
+            rc._normalized_title(r.get("title")) for r in seed_rows if rc._normalized_title(r.get("title"))
         }
         extra_ex_ids = [eid for eid in all_exclude_ids if eid not in set(seed_id_list)][:MAX_SEED_IDS]
         if extra_ex_ids:
             eph = ",".join("?" for _ in extra_ex_ids)
             for r in conn.execute(f"SELECT title FROM movies WHERE id IN ({eph})", extra_ex_ids).fetchall():
-                nt = _normalized_title(r["title"])
+                nt = rc._normalized_title(r["title"])
                 if nt:
                     excluded_norm_titles.add(nt)
 
@@ -372,7 +375,7 @@ def get_recommended_titles(
         if not affinity_clauses:
             trending_now = get_trending_titles(limit=limit)
             trending_ids = [int(m["id"]) for m in trending_now.get("items", []) if m.get("id")]
-            trending_titles = {_normalized_title(m.get("title")) for m in trending_now.get("items", []) if _normalized_title(m.get("title"))}
+            trending_titles = {rc._normalized_title(m.get("title")) for m in trending_now.get("items", []) if rc._normalized_title(m.get("title"))}
             ev = get_evergreen_titles(
                 limit=limit,
                 exclude_ids=list(all_exclude_ids | set(trending_ids)),
@@ -396,7 +399,7 @@ def get_recommended_titles(
             SELECT * FROM movies
             WHERE title IS NOT NULL AND title != ''
               AND (COALESCE(poster, poster_url, '') != '' AND poster NOT LIKE '%logo.png%')
-              AND ({ADULT_EXCLUSION_SQL})
+              AND ({rc.ADULT_EXCLUSION_SQL})
               AND ({' OR '.join(affinity_clauses)})
               {ex_sql}
             ORDER BY
@@ -412,9 +415,9 @@ def get_recommended_titles(
     dedup: dict[tuple[str, str, int], tuple[float, int, dict[str, Any]]] = {}
     for r in candidate_rows:
         d = dict(r)
-        if d.get("source") == "movies7" and is_movie_available_on_primary_sources(d.get("title"), d.get("year")):
+        if d.get("source") == "movies7" and rc.is_movie_available_on_primary_sources(d.get("title"), d.get("year")):
             continue
-        nt = _normalized_title(d.get("title"))
+        nt = rc._normalized_title(d.get("title"))
         if not nt or nt in excluded_norm_titles:
             continue
         score = _score_recommendation(d, profile)
@@ -422,7 +425,7 @@ def get_recommended_titles(
             continue
 
         key = (nt, str(d.get("year") or "").strip(), 1 if d.get("is_series") else 0)
-        prio = _source_priority(d.get("source"))
+        prio = rc._source_priority(d.get("source"))
         existing = dedup.get(key)
         if existing is None:
             dedup[key] = (score, prio, d)
@@ -435,7 +438,7 @@ def get_recommended_titles(
         dedup.values(),
         key=lambda e: (-e[0], e[1], -(int(e[2].get("id") or 0))),
     )
-    items = [_format_row(row) for _, _, row in ordered[:limit]]
+    items = [rc._format_row(row) for _, _, row in ordered[:limit]]
 
     personalized = len(items) > 0
     mode = "personalized" if personalized else "evergreen_fallback"
@@ -444,7 +447,7 @@ def get_recommended_titles(
     if not items:
         trending_now = get_trending_titles(limit=limit)
         trending_ids = [int(m["id"]) for m in trending_now.get("items", []) if m.get("id")]
-        trending_titles = {_normalized_title(m.get("title")) for m in trending_now.get("items", []) if _normalized_title(m.get("title"))}
+        trending_titles = {rc._normalized_title(m.get("title")) for m in trending_now.get("items", []) if rc._normalized_title(m.get("title"))}
         ev = get_evergreen_titles(
             limit=limit,
             exclude_ids=list(all_exclude_ids | set(trending_ids)),

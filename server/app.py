@@ -289,7 +289,7 @@ def search_titles(q: str = "", limit: int = 10):
 
 @app.get("/api/genres")
 def genres():
-    return ["Bollywood", "Hollywood", "Punjabi", "South Special", "Action", "Comedy", "Drama", "Thriller", "Horror", "Romance", "Crime", "Mystery", "Sci-fi", "Animation"]
+    return ["Bollywood", "Hollywood", "Punjabi", "South Special", "Korean", "Action", "Comedy", "Drama", "Thriller", "Horror", "Romance", "Crime", "Mystery", "Sci-fi", "Animation"]
 
 
 @app.get("/api/stats")

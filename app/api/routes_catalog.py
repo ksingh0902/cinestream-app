@@ -848,6 +848,20 @@ def movies(
         elif genre.lower() in ("hindi dubbed", "hollywood dubbed", "dual audio"):
             where.append("(is_hindi_dubbed = 1 OR genres LIKE ? OR quality = ? OR title LIKE ?)")
             args.extend([f'%"{genre}"%', genre, f"%{genre}%"])
+        elif genre.lower() in ("korean", "k-drama", "kdrama", "korean drama"):
+            where.append(
+                "("
+                "LOWER(COALESCE(country, '')) LIKE '%korea%' "
+                "OR LOWER(COALESCE(language, '')) LIKE '%korea%' "
+                "OR LOWER(COALESCE(language_code, '')) IN ('ko', 'kor') "
+                "OR LOWER(COALESCE(genres, '')) LIKE '%korea%' "
+                "OR LOWER(COALESCE(genres, '')) LIKE '%k-drama%' "
+                "OR LOWER(COALESCE(genres, '')) LIKE '%kdrama%' "
+                "OR LOWER(COALESCE(title, '')) LIKE '%korean%' "
+                "OR LOWER(COALESCE(title, '')) LIKE '%k-drama%' "
+                "OR LOWER(COALESCE(title, '')) LIKE '%kdrama%'"
+                ")"
+            )
         else:
             where.append("(genres LIKE ? OR quality = ? OR title LIKE ?)")
             args.extend([f'%"{genre}"%', genre, f"%{genre}%"])

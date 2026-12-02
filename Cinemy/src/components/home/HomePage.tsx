@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Sparkles, TrendingUp, Flame, ThumbsUp, Film, Tv } from 'lucide-react';
+import { Sparkles, TrendingUp, Flame, ThumbsUp, Film, Tv, ArrowLeft } from 'lucide-react';
 import { CategorySelection } from '../layout/CategoryBar';
 import { HomepagePreferences, MovieItem, YearCountItem } from '../../types/catalogue';
 import {
   getMovies,
+  getHero,
   getRecentlyAdded,
   getRecentlyUpgraded,
   getTrending,
@@ -35,6 +36,17 @@ const FULL_DISCOVERY_ROW_LIMIT = 50;
 const INITIAL_PREVIEW_CATALOG_LIMIT = 36;
 const INITIAL_PREVIEW_DISPLAY_LIMIT = 20;
 
+// Preserve active "See All" / filtered grid state across /movie/:id and /series/:id navigation
+// so clicking Back returns the user to their See All grid instead of resetting to Home.
+interface PersistedHomeGridState {
+  viewMode: 'grid';
+  gridTitle: string;
+  filters: CatalogFilterState;
+  scrollY: number;
+  resetToken?: number;
+}
+let persistedHomeGridState: PersistedHomeGridState | null = null;
+
 interface HomePageProps {
   activeCategory: CategorySelection;
   onResetCategory: () => void;
@@ -58,7 +70,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     recently_upgraded_enabled: true,
     recently_added_window_months: 3,
     recently_upgraded_window_months: 3,
-    default_sort: 'recent',
+    default_sort: 'first_added',
     allowed_qualities: ['4K', '1080p', '720p', 'HD', 'WEB-DL', 'BluRay'],
   });
 
@@ -118,14 +130,39 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [hasMore, setHasMore] = useState<boolean>(false);
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
 
-  // Active filter state
-  const [filters, setFilters] = useState<CatalogFilterState>({
-    sort: 'recent',
-  });
+  // Read saved See All grid state without mutating during render (React 18 StrictMode safe)
+  const restoredGrid =
+    persistedHomeGridState &&
+    persistedHomeGridState.resetToken === activeCategory.resetToken
+      ? persistedHomeGridState
+      : null;
+
+  // Active filter state — default to Newest Added across Movies, Series, and See All grids
+  const [filters, setFilters] = useState<CatalogFilterState>(() =>
+    restoredGrid ? { ...restoredGrid.filters } : { sort: 'first_added' }
+  );
 
   // Explicit view mode: 'discovery' (default landing rows) vs 'grid' (filtered catalogue)
-  const [viewMode, setViewMode] = useState<'discovery' | 'grid'>('discovery');
-  const [gridTitle, setGridTitle] = useState<string>('All Titles');
+  const [viewMode, setViewMode] = useState<'discovery' | 'grid'>(() =>
+    restoredGrid ? 'grid' : 'discovery'
+  );
+  const [gridTitle, setGridTitle] = useState<string>(() =>
+    restoredGrid ? restoredGrid.gridTitle : 'All Titles'
+  );
+  const pendingRestoreScrollYRef = useRef<number | null>(
+    restoredGrid ? restoredGrid.scrollY : null
+  );
+
+  // Consume saved snapshot once after the real mount commits (StrictMode synthetic unmount cancels timer)
+  useEffect(() => {
+    if (!restoredGrid) return;
+    const timer = window.setTimeout(() => {
+      if (persistedHomeGridState === restoredGrid) {
+        persistedHomeGridState = null;
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [restoredGrid]);
 
   // Grid loading and error states
   const [gridLoading, setGridLoading] = useState<boolean>(false);
@@ -140,6 +177,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   const discoverySeqRef = useRef(0);
   const [discoveryWave, setDiscoveryWave] = useState<number>(0);
   const fetchedSectionsRef = useRef<Set<SectionKey>>(new Set());
+  const heroApiLoadedRef = useRef(false);
   const recentAddedRef = useRef<MovieItem[]>([]);
   const trendingRef = useRef<MovieItem[]>([]);
   const evergreenRef = useRef<MovieItem[]>([]);
@@ -222,8 +260,11 @@ export const HomePage: React.FC<HomePageProps> = ({
       setAllSeriesPreview(seriesPreview);
     }
 
-    // Build Featured Hero Spotlight as a balanced round-robin mix of:
-    // Recently Added + Evergreen Picks + Trending Now (deduplicated by id & normalized title)
+    // Fallback client-side Hero mix ONLY when backend /api/discovery/hero has not supplied slides
+    if (heroApiLoadedRef.current) {
+      return;
+    }
+
     const isHeroEligible = (m: MovieItem) => Boolean(m.poster && !m.poster.includes('logo.png'));
     const heroBuckets = [
       addedList.filter(isHeroEligible),
@@ -237,9 +278,9 @@ export const HomePage: React.FC<HomePageProps> = ({
       (t || '').toLowerCase().replace(/\s*[\[(]\s*(?:19|20)\d{2}\s*[\])]/g, '').trim();
 
     const maxBucketLen = Math.max(0, ...heroBuckets.map((b) => b.length));
-    for (let i = 0; i < maxBucketLen && mixedHero.length < 6; i++) {
+    for (let i = 0; i < maxBucketLen && mixedHero.length < 7; i++) {
       for (const bucket of heroBuckets) {
-        if (mixedHero.length >= 6) break;
+        if (mixedHero.length >= 7) break;
         const item = bucket[i];
         if (!item) continue;
         const norm = normalizeHeroTitle(item.title);
@@ -250,10 +291,10 @@ export const HomePage: React.FC<HomePageProps> = ({
       }
     }
 
-    // Fallback top-up from rawMoviesRef if fewer than 6 hero slides are available
-    if (mixedHero.length < 6) {
+    // Fallback top-up from rawMoviesRef if fewer than 7 hero slides are available
+    if (mixedHero.length < 7) {
       for (const item of rawMoviesRef.current.filter(isHeroEligible)) {
-        if (mixedHero.length >= 6) break;
+        if (mixedHero.length >= 7) break;
         const norm = normalizeHeroTitle(item.title);
         if (seenHeroIds.has(item.id) || (norm && seenHeroTitles.has(norm))) continue;
         seenHeroIds.add(item.id);
@@ -264,6 +305,20 @@ export const HomePage: React.FC<HomePageProps> = ({
 
     if (mixedHero.length > 0) {
       setHeroItems(mixedHero);
+    }
+  }, []);
+
+  const fetchHeroSection = useCallback(async (seq: number) => {
+    try {
+      const heroRes = await getHero({ limit: 7 });
+      if (discoverySeqRef.current !== seq) return;
+      const items = heroRes?.items || [];
+      if (items.length > 0) {
+        heroApiLoadedRef.current = true;
+        setHeroItems(items);
+      }
+    } catch {
+      // Gracefully keep fallback Hero derivation from Recently Added / Evergreen / Trending
     }
   }, []);
 
@@ -487,7 +542,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       setSectionLoading((prev) => ({ ...prev, movies: true }));
       setSectionError((prev) => ({ ...prev, movies: null }));
       try {
-        const moviesRes = await getMovies({ per_page: INITIAL_PREVIEW_CATALOG_LIMIT, series: 0, sort: 'recent' });
+        const moviesRes = await getMovies({ per_page: INITIAL_PREVIEW_CATALOG_LIMIT, series: 0, sort: 'first_added' });
         if (discoverySeqRef.current !== seq) return;
         rawMoviesRef.current = moviesRes.items || [];
         setSectionLoaded((prev) => ({ ...prev, movies: true }));
@@ -512,7 +567,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       setSectionLoading((prev) => ({ ...prev, series: true }));
       setSectionError((prev) => ({ ...prev, series: null }));
       try {
-        const seriesRes = await getMovies({ per_page: INITIAL_PREVIEW_CATALOG_LIMIT, series: 1, sort: 'recent' });
+        const seriesRes = await getMovies({ per_page: INITIAL_PREVIEW_CATALOG_LIMIT, series: 1, sort: 'first_added' });
         if (discoverySeqRef.current !== seq) return;
         rawSeriesRef.current = seriesRes.items || [];
         setSectionLoaded((prev) => ({ ...prev, series: true }));
@@ -556,11 +611,13 @@ export const HomePage: React.FC<HomePageProps> = ({
   // progressively via IntersectionObserver as the user approaches them.
   const fetchDiscoveryData = useCallback(() => {
     const seq = ++discoverySeqRef.current;
+    heroApiLoadedRef.current = false;
     fetchedSectionsRef.current = new Set<SectionKey>(['recentlyAdded']);
     setError(null);
     setDiscoveryWave(seq);
+    void fetchHeroSection(seq);
     void fetchRecentlyAddedSection(seq);
-  }, [fetchRecentlyAddedSection]);
+  }, [fetchHeroSection, fetchRecentlyAddedSection]);
 
   // Priority 2: Lazy-trigger below-the-fold sections exactly once per discovery wave when approaching viewport
   useEffect(() => {
@@ -633,7 +690,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             : undefined;
 
         const effectiveGenre = filters.genre || activeCategory.genre;
-        const effectiveSort = (filters.sort as any) || preferences.default_sort || 'recent';
+        const effectiveSort = (filters.sort as any) || 'first_added';
         const isRecentlyAddedGrid = effectiveSort === 'first_added' || effectiveSort === 'newest_added';
         const pageSize = isRecentlyAddedGrid ? RECENTLY_ADDED_SEE_ALL_PAGE_SIZE : DEFAULT_GRID_PAGE_SIZE;
 
@@ -697,9 +754,11 @@ export const HomePage: React.FC<HomePageProps> = ({
       (activeCategory.category === 'all' && !activeCategory.genre && (categoryChanged || hasResetToken)) ||
       hasResetToken
     ) {
+      persistedHomeGridState = null;
+      pendingRestoreScrollYRef.current = null;
       setViewMode('discovery');
       setGridTitle('All Titles');
-      setFilters({ sort: 'recent' });
+      setFilters({ sort: 'first_added' });
       fetchDiscoveryData();
       return;
     }
@@ -732,6 +791,19 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
   }, [activeCategory, isFilteredCategory, viewMode, fetchDiscoveryData, fetchFilteredGrid]);
 
+  // Restore scroll position once the See All grid finishes loading after Back navigation
+  useEffect(() => {
+    if (viewMode === 'grid' && !gridLoading && catalogMovies.length > 0 && pendingRestoreScrollYRef.current !== null) {
+      const targetY = pendingRestoreScrollYRef.current;
+      pendingRestoreScrollYRef.current = null;
+      requestAnimationFrame(() => {
+        if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+          window.scrollTo({ top: targetY, behavior: 'auto' });
+        }
+      });
+    }
+  }, [viewMode, gridLoading, catalogMovies.length]);
+
   // Load More pagination
   const handleLoadMore = () => {
     if (isLoadingMoreRef.current || !hasMore) return;
@@ -747,7 +819,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   // Clear all filters
   const handleClearFilters = () => {
-    setFilters({ sort: 'recent' });
+    setFilters({ sort: 'first_added' });
     if (!isFilteredCategory) {
       setViewMode('discovery');
     }
@@ -767,10 +839,12 @@ export const HomePage: React.FC<HomePageProps> = ({
   };
 
   const handleSeeAllMovies = () => {
+    setFilters((prev) => ({ ...prev, sort: 'first_added' }));
     onSelectCategory({ category: 'movies', series: 0 });
   };
 
   const handleSeeAllSeries = () => {
+    setFilters((prev) => ({ ...prev, sort: 'first_added' }));
     onSelectCategory({ category: 'series', series: 1 });
   };
 
@@ -781,6 +855,8 @@ export const HomePage: React.FC<HomePageProps> = ({
   };
 
   const handleResetToDiscovery = () => {
+    persistedHomeGridState = null;
+    pendingRestoreScrollYRef.current = null;
     handleClearFilters();
     onResetCategory();
     setViewMode('discovery');
@@ -821,6 +897,15 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const handleCardClick = useCallback(
     (id: number, _title: string) => {
+      if (viewMode === 'grid') {
+        persistedHomeGridState = {
+          viewMode: 'grid',
+          gridTitle,
+          filters: { ...filters },
+          scrollY: typeof window !== 'undefined' ? window.scrollY : 0,
+          resetToken: activeCategory.resetToken,
+        };
+      }
       const allTitles = [
         ...heroItems,
         ...recentlyAddedItems,
@@ -838,7 +923,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         navigate(`/movie/${id}`);
       }
     },
-    [heroItems, recentlyAddedItems, recentlyUpgradedItems, trendingItems, recommendedItems, allMoviesPreview, allSeriesPreview, catalogMovies, navigate]
+    [viewMode, gridTitle, filters, activeCategory.resetToken, heroItems, recentlyAddedItems, recentlyUpgradedItems, trendingItems, recommendedItems, allMoviesPreview, allSeriesPreview, catalogMovies, navigate]
   );
 
   const handleResumeContinueWatching = (item: ContinueWatchingDisplayItem) => {
@@ -1053,7 +1138,8 @@ export const HomePage: React.FC<HomePageProps> = ({
                 className="btn-breadcrumb-back"
                 onClick={handleResetToDiscovery}
               >
-                ← Back to Discovery
+                <ArrowLeft size={15} strokeWidth={2.2} className="btn-breadcrumb-back-icon" aria-hidden="true" />
+                <span>Back to Discovery</span>
               </button>
             </div>
 

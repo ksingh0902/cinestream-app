@@ -1,74 +1,53 @@
 """Evergreen Picks discovery engine for CINEMY.
 
-Completely distinct from Trending Now:
-- Measures established, year-independent desirability using proven catalogue signals
-  (rating quality with 1-vote noise protection, cast/director/genre/synopsis metadata richness,
-  primary/multi-source availability, and print quality).
-- Release year is only a tiny tie-breaker (<= 1.5 pts) so iconic classics naturally outrank
-  mediocre recent releases.
-- Explicitly excludes animated titles using catalogue metadata (genres / media_type).
-- Balances CINEMY's natural catalogue diversity across English/Hollywood movies & series,
-  Hindi/Indian movies & series, Punjabi titles, and other strong Indian regional titles
-  without forcing weak candidates or hard-coding any title whitelist.
-- Supports canonical cross-row exclusions (`exclude_ids`, `exclude_titles`) to achieve zero
-  overlap against Trending Now whenever sufficient candidates exist.
+OTT-grade deterministic Evergreen ranking (50 titles, weekly snapshot):
+- Represents long-term watch value and established popularity — distinct from Trending Now.
+- Combines lifetime/repeat viewer engagement (when `viewer_activity` exists, without short-term
+  spike distortion), 1-vote-capped rating quality, metadata richness, established longevity bonus,
+  multi-source availability, and print quality.
+- Applies soft cross-row overlap dampening against current Trending top-25 so both rows offer
+  strong discovery diversity while still allowing truly iconic titles to qualify when justified.
+- Supports optional editorial protection (`CINEMY_EDITORIAL_EVERGREEN_IDS` / `editorial_ids`).
+- Interleaves movies and series smoothly so the visible homepage row has rich media variety.
+- Weekly snapshot caching controlled by `EVERGREEN_REFRESH_INTERVAL` (read-only against DB).
 """
 from __future__ import annotations
 
-import hashlib
 import json
+import math
 import re
-import threading
-import time
+import sqlite3
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any, Optional
 
-from ..api.routes_catalog import (
-    ADULT_EXCLUSION_SQL,
-    _format_row,
-    _get_fallback_posters,
-    _normalized_title,
-    _source_priority,
-    get_canonical_source_count,
-    get_db_connection,
-    is_movie_available_on_primary_sources,
-)
-from .trending import (
+from .ranking import (
     ANIMATION_EXCLUSION_SQL,
-    _is_animated_row,
-    _parse_rating,
-    _parse_year,
+    EVERGREEN_REFRESH_INTERVAL,
+    KOLKATA_TZ,
+    RankingSnapshotCache,
+    deterministic_unit,
+    get_editorial_protected_ids,
+    is_animated_row,
+    is_discovery_eligible,
+    is_playable_candidate,
+    parse_rating,
+    parse_year,
+    previous_week_key,
 )
 
-EVERGREEN_CACHE_TTL = 120.0
+
+def _rc():
+    from ..api import routes_catalog
+    return routes_catalog
+
+# Configurable weekly snapshot cache & limits
+EVERGREEN_CACHE_TTL = float(EVERGREEN_REFRESH_INTERVAL)
 EVERGREEN_CACHE_MAX = 64
 DEFAULT_EVERGREEN_LIMIT = 50
 MAX_EVERGREEN_LIMIT = 50
-EVERGREEN_ROTATION_AMPLITUDE = 3.5  # Secondary periodic nudge (±3.5 pts) so base evergreen strength stays primary
-
-_IST_FALLBACK_TZ = timezone(timedelta(hours=5, minutes=30))
-try:
-    from zoneinfo import ZoneInfo
-
-    _KOLKATA_TZ = ZoneInfo("Asia/Kolkata")
-except Exception:
-    _KOLKATA_TZ = _IST_FALLBACK_TZ
-
-
-def get_evergreen_period_key(period_override: Optional[str] = None) -> str:
-    """Return the canonical 7-day rotation period key (YYYY-week-WW) in Asia/Kolkata."""
-    if period_override and str(period_override).strip():
-        return str(period_override).strip()
-    iso_year, iso_week, _ = datetime.now(_KOLKATA_TZ).isocalendar()
-    return f"{iso_year}-week-{iso_week:02d}"
-
-
-def _evergreen_rotation_unit(period_key: str, canonical_key: tuple[str, int]) -> float:
-    """Deterministic float in [0.0, 1.0) seeded by 7-day rotation period + canonical (title, is_series)."""
-    seed_str = f"cinemy-evergreen:{period_key}:{canonical_key[0]}|{canonical_key[1]}"
-    digest = hashlib.sha256(seed_str.encode("utf-8")).digest()
-    return int.from_bytes(digest[:8], "big") / float(1 << 64)
+EVERGREEN_ROTATION_AMPLITUDE = 3.5  # Controlled weekly nudge (±3.5 pts) so evergreen strength stays primary
+TRENDING_SOFT_OVERLAP_PENALTY = 6.5  # Soft diversity nudge (not a hard ban)
 
 # Backwards-compatible aliases
 POPULAR_CACHE_TTL = EVERGREEN_CACHE_TTL
@@ -78,14 +57,16 @@ MAX_POPULAR_LIMIT = MAX_EVERGREEN_LIMIT
 
 # Soft target proportions for 50 Evergreen Picks (Punjabi excluded per user preference; includes classic comedy diversity)
 EVERGREEN_BUCKET_WEIGHTS: dict[str, float] = {
-    "english_movie": 9.0 / 50.0,
+    "english_movie": 11.0 / 50.0,
     "english_comedy": 4.0 / 50.0,
-    "english_series": 19.0 / 50.0,
-    "hindi_movie": 9.0 / 50.0,
-    "hindi_series": 7.0 / 50.0,
+    "english_series": 17.0 / 50.0,
+    "hindi_movie": 10.0 / 50.0,
+    "hindi_series": 6.0 / 50.0,
     "other_indian": 2.0 / 50.0,
 }
 MIN_BUCKET_QUALITY_SCORE = 42.0
+MAX_CONSECUTIVE_SAME_TYPE = 2  # Soft diversity cap: avoid >2 consecutive movies or >2 consecutive series
+MAX_DIVERSITY_SCORE_GAP = 8.0  # Never promote an opposite-type title if it trails top candidate by >8 pts
 
 PUNJABI_EXCLUSION_SQL = (
     "LOWER(COALESCE(genres, '')) NOT LIKE '%punjabi%' "
@@ -94,6 +75,32 @@ PUNJABI_EXCLUSION_SQL = (
     "AND LOWER(COALESCE(title, '')) NOT LIKE '%punjabi%'"
 )
 
+_evergreen_snapshot_cache = RankingSnapshotCache(
+    max_entries=EVERGREEN_CACHE_MAX,
+    ttl_seconds=EVERGREEN_CACHE_TTL,
+)
+
+
+def invalidate_evergreen_cache() -> None:
+    _evergreen_snapshot_cache.clear()
+
+
+invalidate_popular_cache = invalidate_evergreen_cache
+
+
+def get_evergreen_period_key(period_override: Optional[str] = None) -> str:
+    """Return the canonical 7-day rotation period key (YYYY-week-WW) in Asia/Kolkata."""
+    if period_override and str(period_override).strip():
+        return str(period_override).strip()
+    iso_year, iso_week, _ = datetime.now(KOLKATA_TZ).isocalendar()
+    return f"{iso_year}-week-{iso_week:02d}"
+
+
+def _evergreen_rotation_unit(period_key: str, canonical_key: tuple[str, int]) -> float:
+    """Deterministic float in [0.0, 1.0) seeded by 7-day rotation period + canonical (title, is_series)."""
+    identity = f"{canonical_key[0]}|{canonical_key[1]}"
+    return deterministic_unit("evergreen", period_key, identity)
+
 
 def _is_punjabi_row(row: dict[str, Any]) -> bool:
     blob = " ".join(
@@ -101,17 +108,6 @@ def _is_punjabi_row(row: dict[str, Any]) -> bool:
         for k in ("genres", "language", "quality", "title")
     )
     return "punjabi" in blob
-
-_evergreen_cache: dict[tuple, tuple[float, dict[str, Any]]] = {}
-_evergreen_cache_lock = threading.Lock()
-
-
-def invalidate_evergreen_cache() -> None:
-    with _evergreen_cache_lock:
-        _evergreen_cache.clear()
-
-
-invalidate_popular_cache = invalidate_evergreen_cache
 
 
 def _parse_json_list(val: Any) -> list[str]:
@@ -135,10 +131,7 @@ def _parse_json_list(val: Any) -> list[str]:
 
 
 def _classify_evergreen_bucket(row: dict[str, Any]) -> str:
-    """
-    Classify a catalogue row into a broad language/media bucket using real catalogue metadata
-    (language, country, genres, quality, title, is_series).
-    """
+    """Classify a catalogue row into a broad language/media bucket using real catalogue metadata."""
     is_series = bool(row.get("is_series"))
     genres = " ".join(_parse_json_list(row.get("genres"))).lower()
     country = " ".join(_parse_json_list(row.get("country"))).lower()
@@ -148,16 +141,16 @@ def _classify_evergreen_bucket(row: dict[str, Any]) -> str:
 
     meta_blob = f"{genres} {language} {quality}"
 
-    # 1. Punjabi movies & series
     if "punjabi" in meta_blob or "punjabi" in title:
         return "punjabi"
 
-    # 2. Other strong Indian regional cinema (Tamil, Telugu, Malayalam, Kannada, Marathi, Bengali, etc.)
-    regional_tokens = ("tamil", "telugu", "malayalam", "kannada", "marathi", "bengali", "gujarati", "south indian", "tollywood", "kollywood")
+    regional_tokens = (
+        "tamil", "telugu", "malayalam", "kannada", "marathi",
+        "bengali", "gujarati", "south indian", "tollywood", "kollywood",
+    )
     if any(tok in meta_blob for tok in regional_tokens) or any(tok in title for tok in ("tamil", "telugu", "malayalam", "kannada")):
         return "other_indian"
 
-    # 3. Distinguish Hollywood/English dubbed into Hindi from native Indian/Bollywood content
     is_western_country = any(
         c in country
         for c in ("united states", "usa", "united kingdom", "uk", "canada", "australia", "new zealand", "ireland")
@@ -176,8 +169,7 @@ def _classify_evergreen_bucket(row: dict[str, Any]) -> str:
     if is_series:
         return "english_series"
 
-    # Dedicated bucket for established pure Hollywood comedy classics (excludes sci-fi/adventure/fantasy)
-    year = _parse_year(row)
+    year = parse_year(row)
     if (
         1990 <= year <= 2018
         and "comedy" in genres
@@ -188,28 +180,89 @@ def _classify_evergreen_bucket(row: dict[str, Any]) -> str:
     return "english_movie"
 
 
-def _evergreen_popular_score(row: dict[str, Any], distinct_sources: int) -> float:
+def _score_lifetime_activity(conn: sqlite3.Connection) -> dict[int, float]:
     """
-    Deterministic evergreen popularity score (year-independent):
-      1. Rating quality (up to 45.0 pts; ratings > 9.5 are discounted as likely 1-vote noise)
-      2. Metadata confidence / richness (up to 22.0 pts; does NOT penalize TV series for missing film director)
-      3. Established cross-source availability (up to 16.0 pts: equal primary source weight for yomovies/dooflix
-         + full-catalogue multi-source presence across yomovies/dooflix/ask4movie/movies7)
-      4. Print quality availability (up to 8.0 pts)
-      5. Minor recency tie-breaker ONLY (up to 1.5 pts max)
-      6. Small poster-reliability nudge (-4.0 pts) ONLY if sole poster is a legacy Amazon URL with no DB mirror
+    Compute long-term engagement bonus (up to +18.0 pts) from historical `viewer_activity` when present.
+    Rewards sustained multi-day/multi-viewer engagement and high completion rather than 1-day spikes.
     """
-    rating = _parse_rating(row)
+    try:
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='viewer_activity'"
+        ).fetchone()
+        if not has_tbl:
+            return {}
+        rows = conn.execute(
+            """
+            SELECT movie_id, viewer_id, watched_seconds, duration_seconds, created_at
+            FROM viewer_activity
+            ORDER BY created_at DESC
+            LIMIT 20000
+            """
+        ).fetchall()
+    except Exception:
+        return {}
+
+    if not rows:
+        return {}
+
+    viewers_by_movie: dict[int, set[str]] = defaultdict(set)
+    days_by_movie: dict[int, set[int]] = defaultdict(set)
+    completions_by_movie: dict[int, list[float]] = defaultdict(list)
+
+    for r in rows:
+        mid = int(r["movie_id"])
+        vid = str(r["viewer_id"] or "")
+        if not vid:
+            continue
+        viewers_by_movie[mid].add(vid)
+        day_bucket = int(r["created_at"] or 0) // 86400
+        if day_bucket > 0:
+            days_by_movie[mid].add(day_bucket)
+        watched = float(r["watched_seconds"] or 0.0)
+        duration = float(r["duration_seconds"] or 0.0)
+        comp = min(1.0, watched / duration) if duration > 0 else (0.5 if watched >= 60 else 0.2)
+        completions_by_movie[mid].append(comp)
+
+    bonuses: dict[int, float] = {}
+    for mid, vset in viewers_by_movie.items():
+        distinct_viewers = len(vset)
+        distinct_days = len(days_by_movie[mid])
+        avg_comp = sum(completions_by_movie[mid]) / max(1, len(completions_by_movie[mid]))
+        # Sustained multi-day popularity outranks single-day spikes
+        score = (
+            min(8.0, math.log1p(distinct_viewers) * 3.0)
+            + min(6.0, math.log1p(distinct_days) * 3.0)
+            + (avg_comp * 4.0)
+        )
+        bonuses[mid] = round(min(18.0, score), 4)
+    return bonuses
+
+
+def _evergreen_popular_score(
+    row: dict[str, Any],
+    distinct_sources: int,
+    *,
+    lifetime_activity_bonus: float = 0.0,
+    is_editorial: bool = False,
+) -> float:
+    """
+    Deterministic evergreen popularity score (favors long-term classics over short-lived spikes):
+      1. Rating quality (up to 55.0 pts; >9.5 discounted to 36.0 to avoid 1-vote noise)
+      2. Metadata confidence / richness (up to 22.0 pts)
+      3. Lifetime / repeat viewer engagement bonus (up to 18.0 pts when activity exists)
+      4. Established source & multi-source stability (up to 8.0 pts)
+      5. Print quality availability (up to 8.0 pts)
+      6. Longevity bonus: established titles (<=2023: +5.0, 2024: +1.5, 2025-2026: -2.0)
+      7. Editorial protection stability bonus (+10.0 pts when explicitly protected)
+    """
+    rating = parse_rating(row)
     if rating <= 0.0:
         rating_pts = 8.0
     elif rating > 9.5:
-        # 9.6-10.0 in scraped TMDB/IMDb feeds is frequently 1-vote noise; cap below proven 9.0-9.5 classics
         rating_pts = 36.0
     else:
-        # Primary weight on proven 6.5 -> 9.5 ratings (up to 55.0 pts)
         rating_pts = min(55.0, max(10.0, (rating / 9.5) * 55.0))
 
-    # Metadata confidence / canonical completeness (up to 22.0 pts)
     actors = _parse_json_list(row.get("actors"))
     directors = _parse_json_list(row.get("director"))
     genres = _parse_json_list(row.get("genres"))
@@ -218,7 +271,6 @@ def _evergreen_popular_score(row: dict[str, Any], distinct_sources: int) -> floa
 
     meta_pts = 0.0
     if is_series:
-        # TV series on dooflix/TMDB rarely populate `director`; allocate full 22 pts across cast/genres/synopsis
         if len(actors) >= 3:
             meta_pts += 9.0
         elif len(actors) >= 1:
@@ -238,32 +290,26 @@ def _evergreen_popular_score(row: dict[str, Any], distinct_sources: int) -> floa
             meta_pts += 5.0
         elif len(actors) >= 1:
             meta_pts += 2.0
-
         if len(directors) >= 1:
             meta_pts += 5.0
-
         if len(genres) >= 2:
             meta_pts += 5.0
         elif len(genres) >= 1:
             meta_pts += 2.0
-
         if len(synopsis) >= 40:
             meta_pts += 4.0
         elif len(synopsis) >= 15:
             meta_pts += 2.0
 
-    # Established cross-source availability (up to 16.0 pts; yomovies & dooflix treated equally as primary sources)
     src = str(row.get("source") or "").lower()
     if src in ("yomovies", "dooflix"):
         src_pts = 6.0
-    elif src == "ask4movie":
+    elif src in ("moviesdrive", "ask4movie"):
         src_pts = 4.0
     else:
         src_pts = 2.0
-    # Cross-source availability (capped at +2.0 pts so rating quality stays primary over scraper count)
     mirror_pts = min(2.0, max(0, distinct_sources - 1) * 0.5)
 
-    # Quality availability (up to 8.0 pts)
     q = f"{row.get('best_quality') or ''} {row.get('quality') or ''}".lower()
     if "4k" in q or "2160" in q:
         qual_pts = 8.0
@@ -276,23 +322,88 @@ def _evergreen_popular_score(row: dict[str, Any], distinct_sources: int) -> floa
     else:
         qual_pts = 1.0
 
-    # Evergreen longevity signal: established titles (<= 2023) get a small bonus over brand-new 2025-2026 releases
-    year = _parse_year(row)
+    # Longevity signal: established classics outrank brand-new 2025-2026 releases in Evergreen
+    year = parse_year(row)
     if 1950 <= year <= 2023:
-        tie_pts = 3.0
+        longevity_pts = 5.0
     elif year == 2024:
-        tie_pts = 1.0
+        longevity_pts = 1.5
+    elif year >= 2025:
+        longevity_pts = -2.0
     else:
-        tie_pts = 0.0
+        longevity_pts = 0.0
 
-    # Small poster-reliability nudge for legacy Amazon URLs lacking any DB mirror fallback
     poster_val = str(row.get("poster") or row.get("poster_url") or "").lower()
     poster_nudge = 0.0
     if "m.media-amazon.com" in poster_val and "xkeyxkfqcgde" in poster_val:
-        if not _get_fallback_posters(row.get("title"), row.get("is_series"), poster_val):
+        if not _rc()._get_fallback_posters(row.get("title"), row.get("is_series"), poster_val):
             poster_nudge = -4.0
 
-    return round(rating_pts + meta_pts + src_pts + mirror_pts + qual_pts + tie_pts + poster_nudge, 4)
+    editorial_pts = 10.0 if is_editorial else 0.0
+
+    return round(
+        rating_pts
+        + meta_pts
+        + lifetime_activity_bonus
+        + src_pts
+        + mirror_pts
+        + qual_pts
+        + longevity_pts
+        + poster_nudge
+        + editorial_pts,
+        4,
+    )
+
+
+def _apply_soft_media_diversity(
+    candidates: list[tuple[float, int, dict[str, Any]]],
+    limit: int,
+    *,
+    max_consecutive: int = MAX_CONSECUTIVE_SAME_TYPE,
+    max_score_gap: float = MAX_DIVERSITY_SCORE_GAP,
+) -> list[tuple[float, int, dict[str, Any]]]:
+    """
+    OTT-style soft Movie/Series diversity ordering:
+    - Preserves Evergreen score as the primary ranking authority.
+    - Avoids more than `max_consecutive` (default 2) consecutive movies or series
+      ONLY when an opposite-type candidate exists within `max_score_gap` points
+      of the highest-scoring remaining candidate and meets `MIN_BUCKET_QUALITY_SCORE`.
+    - Never forces a weak candidate ahead of a genuinely stronger title.
+    """
+    remaining = sorted(
+        candidates,
+        key=lambda e: (-e[0], e[1], -(int(e[2].get("id") or 0))),
+    )
+    result: list[tuple[float, int, dict[str, Any]]] = []
+    last_is_series: Optional[bool] = None
+    run_len = 0
+
+    while remaining and len(result) < limit:
+        top_entry = remaining[0]
+        top_is_series = bool(top_entry[2].get("is_series"))
+
+        pick_idx = 0
+        if last_is_series is not None and top_is_series == last_is_series and run_len >= max_consecutive:
+            # Look for the strongest opposite-type candidate within the allowed score gap
+            top_score = top_entry[0]
+            for idx in range(1, len(remaining)):
+                cand = remaining[idx]
+                cand_is_series = bool(cand[2].get("is_series"))
+                if cand_is_series != last_is_series:
+                    if (top_score - cand[0]) <= max_score_gap and cand[0] >= MIN_BUCKET_QUALITY_SCORE:
+                        pick_idx = idx
+                    break  # Remaining is sorted descending; first opposite-type is the strongest one
+
+        chosen_entry = remaining.pop(pick_idx)
+        chosen_is_series = bool(chosen_entry[2].get("is_series"))
+        if chosen_is_series == last_is_series:
+            run_len += 1
+        else:
+            last_is_series = chosen_is_series
+            run_len = 1
+        result.append(chosen_entry)
+
+    return result
 
 
 def _select_balanced_evergreen(
@@ -300,9 +411,10 @@ def _select_balanced_evergreen(
     limit: int,
 ) -> list[dict[str, Any]]:
     """
-    Select up to `limit` evergreen candidates respecting soft language/category targets
+    Select up to `limit` evergreen candidates respecting soft language/media targets
     while never forcing weak candidates (score < MIN_BUCKET_QUALITY_SCORE) into a slot.
-    Interleaves selected buckets smoothly by score so the row feels naturally varied.
+    Orders the final selection using soft Movie/Series diversity so Evergreen score
+    remains the primary authority while avoiding long same-type streaks.
     """
     if limit <= 0 or not ordered_candidates:
         return []
@@ -312,7 +424,6 @@ def _select_balanced_evergreen(
         bucket = _classify_evergreen_bucket(entry[2])
         bucket_pools[bucket].append(entry)
 
-    # Compute soft target counts scaled to `limit`
     targets: dict[str, int] = {}
     for bucket, weight in EVERGREEN_BUCKET_WEIGHTS.items():
         targets[bucket] = max(1, int(round(weight * limit))) if limit >= 10 else max(0, int(round(weight * limit)))
@@ -320,7 +431,6 @@ def _select_balanced_evergreen(
     chosen: list[tuple[float, int, dict[str, Any]]] = []
     chosen_ids: set[int] = set()
 
-    # Pass 1: Fill each bucket up to its soft target with strong candidates only
     for bucket, target_count in targets.items():
         if target_count <= 0:
             continue
@@ -338,7 +448,6 @@ def _select_balanced_evergreen(
             if taken >= target_count or len(chosen) >= limit:
                 break
 
-    # Pass 2: Fill any remaining slots with the strongest eligible candidates globally
     if len(chosen) < limit:
         for entry in ordered_candidates:
             rid = int(entry[2]["id"])
@@ -349,9 +458,25 @@ def _select_balanced_evergreen(
             if len(chosen) >= limit:
                 break
 
-    # Sort final selection by evergreen score descending (tie-break by source priority & id)
-    chosen.sort(key=lambda e: (-e[0], e[1], -(int(e[2].get("id") or 0))))
-    return [_format_row(row) for _, _, row in chosen[:limit]]
+    soft_ordered = _apply_soft_media_diversity(chosen, limit=limit)
+    rc = _rc()
+    return [rc._format_row(row) for _, _, row in soft_ordered]
+
+
+def _get_trending_soft_overlap_titles() -> set[str]:
+    """Fetch normalized titles currently in Trending top-25 for soft cross-row diversity."""
+    try:
+        from .trending import get_trending_titles
+
+        rc = _rc()
+        tr = get_trending_titles(limit=25)
+        return {
+            rc._normalized_title(it.get("title"))
+            for it in (tr.get("items") or [])
+            if rc._normalized_title(it.get("title"))
+        }
+    except Exception:
+        return set()
 
 
 def get_evergreen_titles(
@@ -360,26 +485,31 @@ def get_evergreen_titles(
     exclude_titles: Optional[set[str]] = None,
     *,
     period_key: Optional[str] = None,
+    editorial_ids: Optional[set[int]] = None,
+    soft_overlap_titles: Optional[set[str]] = None,
 ) -> dict[str, Any]:
     """
     Return up to `limit` (default 50, max 50) evergreen all-time popular titles.
-    Always computes and caches the full 50-title Evergreen pool for the active 7-day
-    Asia/Kolkata rotation period, then slices `[:limit]` so `limit=18` is always
-    identical to the first 18 titles of `limit=50`.
+    Computes and caches the full 50-title weekly snapshot (`EVERGREEN_REFRESH_INTERVAL`),
+    then slices `[:limit]` so `limit=18` matches the first 18 titles of `limit=50`.
     """
     limit = min(MAX_EVERGREEN_LIMIT, max(1, int(limit)))
     clean_ex_ids = sorted({int(x) for x in (exclude_ids or []) if isinstance(x, int) and x > 0})[:100]
     clean_ex_titles = sorted({t for t in (exclude_titles or set()) if t})[:100]
     active_period = get_evergreen_period_key(period_key)
+    protected_ids = get_editorial_protected_ids(editorial_ids)
 
-    # Cache the full 50-title pool by (exclusions, period) so any limit<=50 is a consistent slice
-    cache_key = (tuple(clean_ex_ids), tuple(clean_ex_titles), active_period)
-    now_mono = time.monotonic()
-    with _evergreen_cache_lock:
-        cached = _evergreen_cache.get(cache_key)
-        if cached and (now_mono - cached[0] < EVERGREEN_CACHE_TTL):
-            full_items = cached[1]["items"]
-            sliced = full_items[:limit]
+    cache_key = (
+        "evergreen",
+        tuple(clean_ex_ids),
+        tuple(clean_ex_titles),
+        active_period,
+        tuple(sorted(protected_ids)),
+    )
+    if soft_overlap_titles is None:
+        cached = _evergreen_snapshot_cache.get(cache_key)
+        if cached is not None:
+            sliced = cached["items"][:limit]
             return {
                 "items": sliced,
                 "total": len(sliced),
@@ -388,20 +518,27 @@ def get_evergreen_titles(
 
     ex_id_set = set(clean_ex_ids)
     ex_title_set = set(clean_ex_titles)
+    trending_soft_set = (
+        set(soft_overlap_titles)
+        if soft_overlap_titles is not None
+        else _get_trending_soft_overlap_titles()
+    )
 
-    with get_db_connection() as conn:
-        # Resolve normalized titles of excluded IDs so mirror copies of Trending titles are also excluded
+    rc = _rc()
+    with rc.get_db_connection() as conn:
         if clean_ex_ids:
             ph = ",".join("?" for _ in clean_ex_ids)
             for r in conn.execute(f"SELECT title FROM movies WHERE id IN ({ph})", clean_ex_ids).fetchall():
-                nt = _normalized_title(r["title"])
+                nt = rc._normalized_title(r["title"])
                 if nt:
                     ex_title_set.add(nt)
+
+        lifetime_bonuses = _score_lifetime_activity(conn)
 
         base_where = f"""
             title IS NOT NULL AND title != ''
             AND (COALESCE(poster, poster_url, '') != '' AND poster NOT LIKE '%logo.png%')
-            AND ({ADULT_EXCLUSION_SQL})
+            AND ({rc.ADULT_EXCLUSION_SQL})
             AND ({ANIMATION_EXCLUSION_SQL})
             AND ({PUNJABI_EXCLUSION_SQL})
         """
@@ -421,12 +558,10 @@ def get_evergreen_titles(
                 id DESC
         """
 
-        # Bounded Query 1: Broad high-rated evergreen pool across all sources (<= 1200 rows)
         primary_rows = conn.execute(
             f"SELECT * FROM movies WHERE {base_where} {order_clause} LIMIT 1200"
         ).fetchall()
 
-        # Bounded Query 2: Dedicated Indian / Bollywood / Regional pool (<= 300 rows, Punjabi excluded)
         regional_rows = conn.execute(
             f"""
             SELECT * FROM movies
@@ -443,8 +578,6 @@ def get_evergreen_titles(
             """
         ).fetchall()
 
-        # Bounded Query 3: Classic pure Hollywood comedy pool (<= 30 rows) so evergreen comedies
-        # (rating 7.5-8.0) are evaluated alongside 8.5+ dramas without scanning the full table
         comedy_rows = conn.execute(
             f"""
             SELECT * FROM movies
@@ -471,7 +604,6 @@ def get_evergreen_titles(
             """
         ).fetchall()
 
-    # Merge by raw row ID to avoid double-counting rows returned by bounded queries
     merged_by_id: dict[int, dict[str, Any]] = {}
     for r in primary_rows:
         d = dict(r)
@@ -483,54 +615,88 @@ def get_evergreen_titles(
         d = dict(r)
         merged_by_id.setdefault(int(d["id"]), d)
 
-    raw_dicts = [d for d in merged_by_id.values() if not _is_animated_row(d) and not _is_punjabi_row(d)]
+    raw_dicts = [
+        d for d in merged_by_id.values()
+        if is_discovery_eligible(d) and not _is_punjabi_row(d)
+    ]
 
-    # Deduplicate by canonical (normalized_title, is_series) so multi-season shows & mirrors appear once
-    dedup_primary: dict[tuple[str, int], tuple[float, int, dict[str, Any]]] = {}
+    # Compute previous week's top-3 keys deterministically for gentle weekly anti-repetition
+    prev_period = previous_week_key(active_period)
+    base_scored_by_key: dict[tuple[str, int], tuple[float, int, dict[str, Any], bool]] = {}
     dedup_overflow: dict[tuple[str, int], tuple[float, int, dict[str, Any]]] = {}
 
     for d in raw_dicts:
-        if d.get("source") == "movies7" and is_movie_available_on_primary_sources(d.get("title"), d.get("year")):
+        if d.get("source") == "movies7" and rc.is_movie_available_on_primary_sources(d.get("title"), d.get("year")):
             continue
-        nt = _normalized_title(d.get("title")) or f"id:{d.get('id')}"
+        rid = int(d["id"])
+        nt = rc._normalized_title(d.get("title")) or f"id:{rid}"
         is_s = 1 if d.get("is_series") else 0
         key = (nt, is_s)
-        distinct_sources = get_canonical_source_count(d.get("title"), is_s)
-        base_score = _evergreen_popular_score(d, distinct_sources)
-        # Secondary deterministic 7-day rotation nudge (±3.5 pts) so strong evergreen titles stay favoured
-        rot_delta = (_evergreen_rotation_unit(active_period, key) - 0.5) * (EVERGREEN_ROTATION_AMPLITUDE * 2.0)
-        score = round(base_score + rot_delta, 4)
-        prio = _source_priority(d.get("source"))
+        is_ed = rid in protected_ids
+        distinct_sources = rc.get_canonical_source_count(d.get("title"), is_s)
+        base_score = _evergreen_popular_score(
+            d,
+            distinct_sources,
+            lifetime_activity_bonus=lifetime_bonuses.get(rid, 0.0),
+            is_editorial=is_ed,
+        )
+        # Soft cross-row overlap dampening against Trending top-25 (skipped for editorial picks)
+        if nt in trending_soft_set and not is_ed:
+            base_score = round(base_score - TRENDING_SOFT_OVERLAP_PENALTY, 4)
 
-        is_excluded = (int(d["id"]) in ex_id_set) or (nt in ex_title_set)
-        target_map = dedup_overflow if is_excluded else dedup_primary
+        prio = rc._source_priority(d.get("source"))
+        is_excluded = (rid in ex_id_set) or (nt in ex_title_set)
+        if is_excluded:
+            prev_ov = dedup_overflow.get(key)
+            if prev_ov is None or base_score > prev_ov[0] + 1.5:
+                dedup_overflow[key] = (base_score, prio, d)
+            continue
 
-        existing = target_map.get(key)
+        existing = base_scored_by_key.get(key)
         if existing is None:
-            target_map[key] = (score, prio, d)
+            base_scored_by_key[key] = (base_score, prio, d, is_ed)
         else:
-            prev_score, prev_prio, _ = existing
-            if score > prev_score + 1.5 or (abs(score - prev_score) <= 1.5 and prio < prev_prio):
-                target_map[key] = (max(score, prev_score), min(prio, prev_prio), d)
+            prev_score, prev_prio, _, prev_ed = existing
+            if base_score > prev_score + 1.5 or (abs(base_score - prev_score) <= 1.5 and prio < prev_prio):
+                base_scored_by_key[key] = (max(base_score, prev_score), min(prio, prev_prio), d, is_ed or prev_ed)
 
-    ordered_primary = sorted(
-        dedup_primary.values(),
-        key=lambda e: (-e[0], e[1], -(int(e[2].get("id") or 0))),
-    )
-    # Always build the full 50-title Evergreen pool first, then slice to requested limit
+    # Identify previous week's top-3 (non-editorial) to prevent permanent #1 pinning
+    weekly_anti_rep: dict[tuple[str, int], float] = {}
+    if prev_period and len(base_scored_by_key) >= 6:
+        prev_ranked = sorted(
+            base_scored_by_key.items(),
+            key=lambda kv: (
+                -(kv[1][0] + (_evergreen_rotation_unit(prev_period, kv[0]) - 0.5) * (EVERGREEN_ROTATION_AMPLITUDE * 2.0)),
+                kv[1][1],
+                -(int(kv[1][2].get("id") or 0)),
+            ),
+        )
+        if prev_ranked and not prev_ranked[0][1][3]:
+            weekly_anti_rep[prev_ranked[0][0]] = 4.5
+        for k_ru, v_ru in prev_ranked[1:3]:
+            if not v_ru[3]:
+                weekly_anti_rep[k_ru] = 2.0
+
+    ordered_primary: list[tuple[float, int, dict[str, Any]]] = []
+    for key, (base_score, prio, d, is_ed) in base_scored_by_key.items():
+        rot_delta = (_evergreen_rotation_unit(active_period, key) - 0.5) * (EVERGREEN_ROTATION_AMPLITUDE * 2.0)
+        anti_pen = 0.0 if is_ed else weekly_anti_rep.get(key, 0.0)
+        final_score = round(base_score + rot_delta - anti_pen, 4)
+        ordered_primary.append((final_score, prio, d))
+
+    ordered_primary.sort(key=lambda e: (-e[0], e[1], -(int(e[2].get("id") or 0))))
     full_pool = _select_balanced_evergreen(ordered_primary, limit=MAX_EVERGREEN_LIMIT)
 
-    # Only fall back to excluded items if the catalogue is too small to fill MAX_EVERGREEN_LIMIT
     if len(full_pool) < MAX_EVERGREEN_LIMIT and dedup_overflow:
-        used_keys = {(_normalized_title(m.get("title")), 1 if m.get("is_series") else 0) for m in full_pool}
+        used_keys = {(rc._normalized_title(m.get("title")), 1 if m.get("is_series") else 0) for m in full_pool}
         ordered_overflow = sorted(
             dedup_overflow.values(),
             key=lambda e: (-e[0], e[1], -(int(e[2].get("id") or 0))),
         )
         for _, _, row in ordered_overflow:
-            k = (_normalized_title(row.get("title")), 1 if row.get("is_series") else 0)
+            k = (rc._normalized_title(row.get("title")), 1 if row.get("is_series") else 0)
             if k not in used_keys:
-                full_pool.append(_format_row(row))
+                full_pool.append(rc._format_row(row))
                 used_keys.add(k)
                 if len(full_pool) >= MAX_EVERGREEN_LIMIT:
                     break
@@ -541,11 +707,8 @@ def get_evergreen_titles(
         "mode": "evergreen_picks",
     }
 
-    with _evergreen_cache_lock:
-        if len(_evergreen_cache) >= EVERGREEN_CACHE_MAX:
-            oldest = min(_evergreen_cache, key=lambda k: _evergreen_cache[k][0])
-            _evergreen_cache.pop(oldest, None)
-        _evergreen_cache[cache_key] = (now_mono, full_result)
+    if soft_overlap_titles is None:
+        _evergreen_snapshot_cache.set(cache_key, full_result)
 
     sliced = full_result["items"][:limit]
     return {

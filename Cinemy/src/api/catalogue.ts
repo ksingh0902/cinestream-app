@@ -4,6 +4,7 @@ import {
   CatalogResponse,
   DiscoveryResponse,
   EvergreenResponse,
+  HeroResponse,
   HomepagePreferences,
   MovieItem,
   RecommendedResponse,
@@ -81,6 +82,16 @@ export async function getRecentlyUpgraded(params: { limit?: number; window_month
   if (params.series !== undefined) query.set('series', String(params.series));
   const qs = query.toString();
   return apiClient.get<DiscoveryResponse>(`/api/catalog/recently-upgraded${qs ? `?${qs}` : ''}`);
+}
+
+/**
+ * Discovery Showcase: 7-Slide OTT Hero (GET /api/discovery/hero)
+ */
+export async function getHero(params: { limit?: number } = {}): Promise<HeroResponse> {
+  const query = new URLSearchParams();
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  const qs = query.toString();
+  return apiClient.get<HeroResponse>(`/api/discovery/hero${qs ? `?${qs}` : ''}`);
 }
 
 /**
