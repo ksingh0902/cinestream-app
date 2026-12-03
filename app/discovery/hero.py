@@ -50,9 +50,22 @@ HERO_CACHE_MAX = 32
 # Soft quality floor so editorial roles never force weak candidates into the Hero
 MIN_HERO_SLOT_SCORE = 32.0
 
-# Soft cross-row overlap dampening penalties (exceptional titles can still overcome these)
-TRENDING_TOP10_OVERLAP_PENALTY = 10.0
-EVERGREEN_TOP10_OVERLAP_PENALTY = 6.0
+# Smooth diminishing cross-row overlap penalties (no Top-10 cliff).
+# Chosen so max_penalty / half_life_ranks < 24.0 / 55.0 (0.436), guaranteeing that
+# net effective Trending/Evergreen contribution remains strictly monotonically decreasing
+# by rank (#1 > #2 > #5 > #10 > #18 > #30) while still encouraging cross-row variety.
+HERO_TRENDING_OVERLAP_MAX_PENALTY = 5.0
+HERO_TRENDING_OVERLAP_HALF_LIFE_RANKS = 12.0
+HERO_EVERGREEN_OVERLAP_MAX_PENALTY = 3.5
+HERO_EVERGREEN_OVERLAP_HALF_LIFE_RANKS = 12.0
+
+# Independent Hero freshness & upgrade caps.
+# Trending already incorporates first_added_at recency, so Hero's own addition bonus is
+# bounded to 7.5 pts and dampened by up to 45% when the candidate already has strong
+# Trending momentum — preventing double-counting while keeping new/upgraded titles discoverable.
+HERO_FRESHNESS_MAX_POINTS = 7.5
+HERO_FRESHNESS_TRENDING_DAMPEN_FACTOR = 0.45
+HERO_UPGRADE_MAX_POINTS = 10.0
 
 # Deterministic 3-day exposure memory penalties (encourages controlled continuity, prevents #1 pinning)
 EXPOSURE_YESTERDAY_SLOT1_PENALTY = 14.0
@@ -136,6 +149,23 @@ def _presentation_completeness_points(row: dict[str, Any]) -> float:
     return round(pts, 4)
 
 
+def _smooth_overlap_penalty(
+    rank: Optional[int],
+    *,
+    max_penalty: float,
+    half_life_ranks: float,
+) -> float:
+    """
+    Smoothly diminishing rank-based overlap penalty with zero hard cliff:
+      - Rank #1 receives `max_penalty`
+      - Penalty tapers continuously across #2..#50 via hyperbolic decay
+      - Unranked candidates (None or > 50) receive 0.0
+    """
+    if rank is None or rank < 1 or rank > 50:
+        return 0.0
+    return round(max_penalty / (1.0 + ((rank - 1) / max(1.0, half_life_ranks))), 4)
+
+
 def _score_hero_candidate(
     row: dict[str, Any],
     *,
@@ -150,13 +180,14 @@ def _score_hero_candidate(
     Components:
       - Trending strength:        up to +24.0
       - Evergreen strength:       up to +24.0
-      - Recent addition momentum: up to +14.0 (requires quality/rating baseline)
-      - Recent quality upgrade:   up to +12.0
+      - Independent freshness:    up to +7.5 (dampened up to 45% when Trending is already strong)
+      - Recent quality upgrade:   up to +10.0
       - Print quality:            -8.0 .. +8.0
       - Presentation & metadata:  up to +14.0
       - 1-vote-capped rating:     up to +14.0
       - Editorial protection:     +12.0 (immune to soft overlap penalties)
-      - Soft overlap dampening:   -10.0 (Trending Top 10), -6.0 (Evergreen Top 10)
+      - Smooth overlap dampening: diminishing hyperbolic penalty for Trending (max 5.0)
+                                  and Evergreen (max 3.5) ranks — no Top-10 cliff.
     """
     # 1. Trending strength (0..24)
     trending_pts = 0.0
@@ -181,32 +212,43 @@ def _score_hero_candidate(
     quality_pts = _print_quality_points(row)
     presentation_pts = _presentation_completeness_points(row)
 
-    # 5. Recent addition momentum (0..14, gated by quality/rating so low-quality additions don't hijack Hero)
+    # 5. Independent freshness bonus (0..7.5, gated by quality/rating & dampened when Trending is strong)
     addition_pts = 0.0
     added_at = row.get("first_added_at") or row.get("updated_at")
     if added_at:
         age_days = max(0.0, (now_ts - int(added_at)) / 86400.0)
         if age_days <= 30.0 and quality_pts > 0.0 and (rating >= 6.0 or presentation_pts >= 7.0):
-            addition_pts = round(14.0 * recency_decay_weight(age_days, half_life_days=7.0), 4)
+            raw_freshness = HERO_FRESHNESS_MAX_POINTS * recency_decay_weight(age_days, half_life_days=7.0)
+            trending_ratio = min(1.0, trending_pts / 24.0)
+            dampen = 1.0 - (HERO_FRESHNESS_TRENDING_DAMPEN_FACTOR * trending_ratio)
+            addition_pts = round(raw_freshness * dampen, 4)
 
-    # 6. Recent quality upgrade momentum (0..12)
+    # 6. Recent quality upgrade momentum (0..10)
     upgrade_pts = 0.0
     upg_at = row.get("last_quality_upgrade_at")
     if upg_at:
         upg_age = max(0.0, (now_ts - int(upg_at)) / 86400.0)
         if upg_age <= 60.0 and quality_pts > 0.0:
-            upgrade_pts = round(12.0 * recency_decay_weight(upg_age, half_life_days=14.0), 4)
+            upgrade_pts = round(HERO_UPGRADE_MAX_POINTS * recency_decay_weight(upg_age, half_life_days=14.0), 4)
 
     # 7. Editorial protection (+12)
     editorial_pts = 12.0 if is_editorial else 0.0
 
-    # 8. Soft overlap dampening (skipped for editorial picks)
-    overlap_penalty = 0.0
+    # 8. Smooth cross-row overlap dampening (skipped for editorial picks)
+    trending_overlap_penalty = 0.0
+    evergreen_overlap_penalty = 0.0
     if not is_editorial:
-        if trending_rank is not None and trending_rank <= 10:
-            overlap_penalty += TRENDING_TOP10_OVERLAP_PENALTY
-        if evergreen_rank is not None and evergreen_rank <= 10:
-            overlap_penalty += EVERGREEN_TOP10_OVERLAP_PENALTY
+        trending_overlap_penalty = _smooth_overlap_penalty(
+            trending_rank,
+            max_penalty=HERO_TRENDING_OVERLAP_MAX_PENALTY,
+            half_life_ranks=HERO_TRENDING_OVERLAP_HALF_LIFE_RANKS,
+        )
+        evergreen_overlap_penalty = _smooth_overlap_penalty(
+            evergreen_rank,
+            max_penalty=HERO_EVERGREEN_OVERLAP_MAX_PENALTY,
+            half_life_ranks=HERO_EVERGREEN_OVERLAP_HALF_LIFE_RANKS,
+        )
+    overlap_penalty = round(trending_overlap_penalty + evergreen_overlap_penalty, 4)
 
     total = round(
         trending_pts
@@ -229,6 +271,8 @@ def _score_hero_candidate(
         "addition_pts": addition_pts,
         "upgrade_pts": upgrade_pts,
         "editorial_pts": editorial_pts,
+        "trending_overlap_penalty": trending_overlap_penalty,
+        "evergreen_overlap_penalty": evergreen_overlap_penalty,
         "overlap_penalty": overlap_penalty,
     }
     return total, breakdown
@@ -296,14 +340,14 @@ def _select_seven_editorial_slots(
         (
             "trending_highlight",
             "Strong recent Trending momentum on CINEMY",
-            lambda c: (c["trending_rank"] is not None and c["trending_rank"] <= 40) or c["breakdown"]["addition_pts"] >= 7.0,
+            lambda c: (c["trending_rank"] is not None and c["trending_rank"] <= 40) or c["breakdown"]["addition_pts"] >= 4.5,
             lambda c: c["final_score"] + c["breakdown"]["trending_pts"] * 0.65,
         ),
         (
             "new_or_upgraded",
             "Recently added or upgraded to higher print quality",
-            lambda c: c["breakdown"]["upgrade_pts"] >= 3.0 or c["breakdown"]["addition_pts"] >= 4.0,
-            lambda c: c["final_score"] + c["breakdown"]["upgrade_pts"] * 0.9 + c["breakdown"]["addition_pts"] * 0.7,
+            lambda c: c["breakdown"]["upgrade_pts"] >= 3.0 or c["breakdown"]["addition_pts"] >= 2.5,
+            lambda c: c["final_score"] + c["breakdown"]["upgrade_pts"] * 0.9 + c["breakdown"]["addition_pts"] * 0.85,
         ),
         (
             "evergreen_highlight",

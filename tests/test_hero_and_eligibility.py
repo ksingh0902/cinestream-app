@@ -13,7 +13,15 @@ from app.discovery import (
     get_trending_titles,
     invalidate_discovery_cache,
 )
-from app.discovery.hero import _score_hero_candidate, _select_seven_editorial_slots
+from app.discovery.hero import (
+    HERO_EVERGREEN_OVERLAP_HALF_LIFE_RANKS,
+    HERO_EVERGREEN_OVERLAP_MAX_PENALTY,
+    HERO_TRENDING_OVERLAP_HALF_LIFE_RANKS,
+    HERO_TRENDING_OVERLAP_MAX_PENALTY,
+    _score_hero_candidate,
+    _select_seven_editorial_slots,
+    _smooth_overlap_penalty,
+)
 from app.discovery.popular import _apply_soft_media_diversity
 from app.discovery.ranking import evaluate_content_eligibility, is_discovery_eligible
 from scraper.store import connect, upsert
@@ -302,7 +310,7 @@ class TestSevenSlideHeroDiscoveryEngine(unittest.TestCase):
         self.assertNotEqual(ids_1, ids_2)
         self.assertFalse(ids_1[0] == ids_2[0] == ids_3[0], "Hero #1 stayed pinned for 3 consecutive days")
 
-    def test_04_hero_soft_overlap_dampening_and_weak_candidate_guard(self):
+    def test_04_hero_smooth_overlap_dampening_and_weak_candidate_guard(self):
         now = int(time.time())
         sample_row = {
             "id": 999,
@@ -318,13 +326,44 @@ class TestSevenSlideHeroDiscoveryEngine(unittest.TestCase):
             "is_series": 0,
         }
         s_clean, bd_clean = _score_hero_candidate(sample_row, trending_rank=None, evergreen_rank=None, now_ts=now)
-        s_tr5, bd_tr5 = _score_hero_candidate(sample_row, trending_rank=5, evergreen_rank=None, now_ts=now)
+        s_tr2, bd_tr2 = _score_hero_candidate(sample_row, trending_rank=2, evergreen_rank=None, now_ts=now)
+        s_tr18, bd_tr18 = _score_hero_candidate(sample_row, trending_rank=18, evergreen_rank=None, now_ts=now)
         s_ev5, bd_ev5 = _score_hero_candidate(sample_row, trending_rank=None, evergreen_rank=5, now_ts=now)
+
+        # Test A: No Top-10 cliff — Trending #2 strictly outscores otherwise identical Trending #18
         self.assertEqual(bd_clean["overlap_penalty"], 0.0)
-        self.assertEqual(bd_tr5["overlap_penalty"], 10.0)
-        self.assertEqual(bd_ev5["overlap_penalty"], 6.0)
-        self.assertGreater(s_tr5, 0.0)
+        self.assertGreater(bd_tr2["overlap_penalty"], bd_tr18["overlap_penalty"])
+        self.assertGreater(bd_tr18["overlap_penalty"], 0.0)
+        self.assertGreater(s_tr2, s_tr18)
+        self.assertGreater(bd_ev5["overlap_penalty"], 0.0)
         self.assertGreater(s_ev5, 0.0)
+
+        # Test B: Smooth monotonic overlap penalty & monotonic net contribution across ranks
+        ranks = [1, 2, 3, 5, 10, 15, 18, 20, 30]
+        tr_pens = [
+            _smooth_overlap_penalty(
+                r,
+                max_penalty=HERO_TRENDING_OVERLAP_MAX_PENALTY,
+                half_life_ranks=HERO_TRENDING_OVERLAP_HALF_LIFE_RANKS,
+            )
+            for r in ranks
+        ]
+        ev_pens = [
+            _smooth_overlap_penalty(
+                r,
+                max_penalty=HERO_EVERGREEN_OVERLAP_MAX_PENALTY,
+                half_life_ranks=HERO_EVERGREEN_OVERLAP_HALF_LIFE_RANKS,
+            )
+            for r in ranks
+        ]
+        for i in range(len(ranks) - 1):
+            self.assertGreater(tr_pens[i], tr_pens[i + 1], f"Trending penalty not decreasing at rank {ranks[i]}")
+            self.assertGreater(ev_pens[i], ev_pens[i + 1], f"Evergreen penalty not decreasing at rank {ranks[i]}")
+
+        # Net effective Trending score must never invert across ranks
+        tr_scores = [_score_hero_candidate(sample_row, trending_rank=r, evergreen_rank=None, now_ts=now)[0] for r in ranks]
+        for i in range(len(ranks) - 1):
+            self.assertGreater(tr_scores[i], tr_scores[i + 1], f"Trending Hero score inverted at rank {ranks[i]}")
 
         # Weak series (score 12.0 < MIN_HERO_SLOT_SCORE=32.0) must NOT be forced into Slot 6 ahead of strong movies
         pool = []
@@ -338,7 +377,7 @@ class TestSevenSlideHeroDiscoveryEngine(unittest.TestCase):
                 "evergreen_rank": idx + 15,
                 "base_score": 65.0 - idx,
                 "final_score": 65.0 - idx,
-                "breakdown": {"trending_pts": 15.0, "evergreen_pts": 15.0, "presentation_pts": 12.0, "upgrade_pts": 8.0, "addition_pts": 10.0},
+                "breakdown": {"trending_pts": 15.0, "evergreen_pts": 15.0, "presentation_pts": 12.0, "upgrade_pts": 8.0, "addition_pts": 6.0},
             })
         pool.append({
             "row": {"id": 99, "title": "Weak CAM Series", "is_series": 1, "year": "2020", "rating": 3.0},
@@ -354,6 +393,106 @@ class TestSevenSlideHeroDiscoveryEngine(unittest.TestCase):
         chosen = _select_seven_editorial_slots(pool, limit=7)
         self.assertEqual(len(chosen), 7)
         self.assertNotIn(99, [c["row"]["id"] for c in chosen])
+
+    def test_07_recency_does_not_dominate_and_freshness_still_promotes_strong_new_releases(self):
+        now = int(time.time())
+        # Test C: Strong popular classic (older) beats weaker newly added 720p title
+        established_hit = {
+            "id": 1001,
+            "title": "Acclaimed Blockbuster",
+            "year": "2024",
+            "rating": 8.6,
+            "quality": "1080p",
+            "synopsis": "A sweeping sci-fi epic praised worldwide for cinematography and storytelling.",
+            "actors": '["Lead 1", "Lead 2", "Lead 3"]',
+            "genres": '["Sci-Fi", "Drama"]',
+            "tmdb_id": 98765,
+            "poster": "https://image.tmdb.org/t/p/w300/eb.jpg",
+            "first_added_at": now - (120 * 86400),
+            "is_series": 0,
+        }
+        weak_new_release = {
+            "id": 1002,
+            "title": "Minor New Dub",
+            "year": "2025",
+            "rating": 6.6,
+            "quality": "720p",
+            "synopsis": "Short synopsis for a minor newly added film.",
+            "actors": '["Actor A", "Actor B"]',
+            "genres": '["Drama"]',
+            "tmdb_id": None,
+            "poster": "https://m.media-amazon.com/images/M/abc.jpg",
+            "first_added_at": now - 3600,
+            "is_series": 0,
+        }
+        s_est, _ = _score_hero_candidate(established_hit, trending_rank=25, evergreen_rank=15, now_ts=now)
+        s_new, bd_new = _score_hero_candidate(weak_new_release, trending_rank=35, evergreen_rank=None, now_ts=now)
+        self.assertGreater(s_est, s_new)
+        self.assertGreater(bd_new["addition_pts"], 0.0)
+
+        # Test D: Strong brand-new release gets meaningful freshness boost over identical older non-fresh title
+        strong_new = {
+            **established_hit,
+            "id": 1003,
+            "title": "Fresh Prestige Release",
+            "year": "2026",
+            "first_added_at": now - 3600,
+        }
+        s_fresh_new, bd_fresh = _score_hero_candidate(strong_new, trending_rank=None, evergreen_rank=None, now_ts=now)
+        s_older_same, bd_older = _score_hero_candidate(established_hit, trending_rank=None, evergreen_rank=None, now_ts=now)
+        self.assertGreater(bd_fresh["addition_pts"], 6.0)
+        self.assertEqual(bd_older["addition_pts"], 0.0)
+        self.assertGreater(s_fresh_new, s_older_same)
+
+    def test_08_sweetheart_like_regression_trending_top2_beats_trending_18_recent_dub(self):
+        """
+        Generic regression scenario mirroring the production forensic finding:
+        A Trending #2 high-rating flagship release must decisively outscore a Trending #18
+        1.6-day-old 720p release (no tmdb_id) — proving the old Top-10 cliff + recency
+        double-counting loophole is eliminated without any title-specific rules.
+        """
+        now = int(time.time())
+        flagship_top2 = {
+            "id": 2001,
+            "title": "Flagship Season Premiere",
+            "year": "2026",
+            "rating": 8.5,
+            "quality": "HINDI",
+            "best_quality": "1080p",
+            "synopsis": "Beloved comedy-drama returns for a brand-new season with acclaimed performances.",
+            "actors": '["Star A", "Star B", "Star C"]',
+            "genres": '["Comedy", "Drama", "Family"]',
+            "tmdb_id": None,
+            "poster": "https://m.media-amazon.com/images/M/flagship.jpg",
+            "first_added_at": now - 3600,
+            "is_series": 1,
+        }
+        recent_rank18_dub = {
+            "id": 2002,
+            "title": "Recent Regional Dub",
+            "year": "2025",
+            "rating": 8.2,
+            "quality": "HINDI",
+            "best_quality": "720p",
+            "synopsis": "A romantic drama exploring modern relationships and emotional choices over a long weekend.",
+            "actors": '["Actor X", "Actor Y"]',
+            "genres": '["Drama", "Romance"]',
+            "tmdb_id": None,
+            "poster": "https://m.media-amazon.com/images/M/dub.jpg",
+            "first_added_at": now - int(1.6 * 86400),
+            "is_series": 0,
+        }
+        s_top2, bd_top2 = _score_hero_candidate(flagship_top2, trending_rank=2, evergreen_rank=None, now_ts=now)
+        s_r18, bd_r18 = _score_hero_candidate(recent_rank18_dub, trending_rank=18, evergreen_rank=None, now_ts=now)
+
+        # Effective Trending contribution of #2 must beat #18
+        eff_tr2 = bd_top2["trending_pts"] - bd_top2["trending_overlap_penalty"]
+        eff_tr18 = bd_r18["trending_pts"] - bd_r18["trending_overlap_penalty"]
+        self.assertGreater(eff_tr2, eff_tr18)
+        # Overall Hero score of Trending #2 flagship must beat Trending #18 recent dub
+        self.assertGreater(s_top2, s_r18 + 4.0)
+        # Double-counting guard: Trending #18 addition_pts must be significantly bounded (< 5.0 pts)
+        self.assertLess(bd_r18["addition_pts"], 5.0)
 
     def test_05_hero_graceful_with_fewer_than_seven_eligible_titles(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
