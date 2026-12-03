@@ -88,7 +88,7 @@ export const FeaturedHero: React.FC<FeaturedHeroProps> = ({ items, onPlay, onMyL
     }, 280);
   }, [totalItems]);
 
-  const HERO_SLIDE_INTERVAL_MS = 3000;
+  const HERO_SLIDE_INTERVAL_MS = 5000;
 
   const resetTimer = useCallback(() => {
     if (timerRef.current) clearInterval(timerRef.current);
@@ -148,7 +148,7 @@ export const FeaturedHero: React.FC<FeaturedHeroProps> = ({ items, onPlay, onMyL
     touchStartRef.current = null;
   };
 
-  // Automatic rotation timer — 3000ms per featured item (+1s over previous 2000ms)
+  // Automatic rotation timer — 5000ms per featured item
   useEffect(() => {
     if (totalItems <= 1) return;
 
