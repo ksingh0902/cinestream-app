@@ -2,6 +2,7 @@ import { apiClient } from './client';
 import {
   CatalogFilterParams,
   CatalogResponse,
+  CategoryDiscoveryResponse,
   DiscoveryResponse,
   EvergreenResponse,
   HeroResponse,
@@ -139,6 +140,44 @@ export async function getRecommended(params: {
   }
   const qs = query.toString();
   return apiClient.get<RecommendedResponse>(`/api/discovery/recommended${qs ? `?${qs}` : ''}`);
+}
+
+/**
+ * Discovery Row & See All: Korean (GET /api/discovery/korean)
+ */
+export async function getKoreanDiscovery(params: {
+  limit?: number;
+  page?: number;
+  series?: 0 | 1;
+  sort?: string;
+} = {}): Promise<CategoryDiscoveryResponse> {
+  const query = new URLSearchParams();
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.page !== undefined) query.set('page', String(params.page));
+  if (params.series !== undefined) query.set('series', String(params.series));
+  if (params.sort) query.set('sort', params.sort);
+  const qs = query.toString();
+  return apiClient.get<CategoryDiscoveryResponse>(`/api/discovery/korean${qs ? `?${qs}` : ''}`);
+}
+
+/**
+ * Discovery Row & See All: Animation (GET /api/discovery/animation)
+ */
+export async function getAnimationDiscovery(params: {
+  limit?: number;
+  page?: number;
+  series?: 0 | 1;
+  subcategory?: string;
+  sort?: string;
+} = {}): Promise<CategoryDiscoveryResponse> {
+  const query = new URLSearchParams();
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.page !== undefined) query.set('page', String(params.page));
+  if (params.series !== undefined) query.set('series', String(params.series));
+  if (params.subcategory) query.set('subcategory', params.subcategory);
+  if (params.sort) query.set('sort', params.sort);
+  const qs = query.toString();
+  return apiClient.get<CategoryDiscoveryResponse>(`/api/discovery/animation${qs ? `?${qs}` : ''}`);
 }
 
 /**

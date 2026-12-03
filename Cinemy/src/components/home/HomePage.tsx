@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Sparkles, TrendingUp, Flame, ThumbsUp, Film, Tv, ArrowLeft } from 'lucide-react';
+import { Sparkles, TrendingUp, Flame, ThumbsUp, Film, Tv, ArrowLeft, Globe2, Palette } from 'lucide-react';
 import { CategorySelection } from '../layout/CategoryBar';
 import { HomepagePreferences, MovieItem, YearCountItem } from '../../types/catalogue';
 import {
@@ -10,6 +10,8 @@ import {
   getTrending,
   getEvergreen,
   getRecommended,
+  getKoreanDiscovery,
+  getAnimationDiscovery,
   getCatalogYears,
   getHomepagePreferences,
 } from '../../api/catalogue';
@@ -33,15 +35,22 @@ import { useLazySection } from '../../hooks/useLazySection';
 // Initial horizontal row batch sizes derived from card width (~175px) + smooth scroll buffer
 const INITIAL_DISCOVERY_ROW_LIMIT = 18;
 const FULL_DISCOVERY_ROW_LIMIT = 50;
+const CATEGORY_DISCOVERY_PAGE_SIZE = 30;
 const INITIAL_PREVIEW_CATALOG_LIMIT = 36;
 const INITIAL_PREVIEW_DISPLAY_LIMIT = 20;
 
 // Preserve active "See All" / filtered grid state across /movie/:id and /series/:id navigation
 // so clicking Back returns the user to their See All grid instead of resetting to Home.
+type DedicatedCategoryGrid = 'korean' | 'animation' | null;
+
 interface PersistedHomeGridState {
   viewMode: 'grid';
   gridTitle: string;
   filters: CatalogFilterState;
+  dedicatedCategoryGrid?: DedicatedCategoryGrid;
+  dedicatedSeriesFilter?: '' | '0' | '1';
+  dedicatedSubcategoryFilter?: '' | 'anime' | 'western' | 'indian';
+  dedicatedSortFilter?: 'featured' | 'newest_added' | 'rating' | 'year';
   scrollY: number;
   resetToken?: number;
 }
@@ -88,11 +97,13 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [olderYearsCount, setOlderYearsCount] = useState<number>(0);
   const [allMoviesPreview, setAllMoviesPreview] = useState<MovieItem[]>([]);
   const [allSeriesPreview, setAllSeriesPreview] = useState<MovieItem[]>([]);
+  const [koreanItems, setKoreanItems] = useState<MovieItem[]>([]);
+  const [animationItems, setAnimationItems] = useState<MovieItem[]>([]);
   const [heroItems, setHeroItems] = useState<MovieItem[]>([]);
 
   // Independent per-section loading & error states (no all-or-nothing Promise.all gate)
   // Priority 1 (recentlyAdded) starts loading immediately; Priority 2 sections load lazily on approach.
-  type SectionKey = 'recentlyAdded' | 'trending' | 'evergreen' | 'recentlyUpgraded' | 'movies' | 'series' | 'years';
+  type SectionKey = 'recentlyAdded' | 'trending' | 'evergreen' | 'recentlyUpgraded' | 'movies' | 'series' | 'years' | 'korean' | 'animation';
   const [sectionLoading, setSectionLoading] = useState<Record<SectionKey, boolean>>({
     recentlyAdded: true,
     trending: false,
@@ -101,6 +112,8 @@ export const HomePage: React.FC<HomePageProps> = ({
     movies: false,
     series: false,
     years: false,
+    korean: false,
+    animation: false,
   });
   const [sectionError, setSectionError] = useState<Record<SectionKey, string | null>>({
     recentlyAdded: null,
@@ -110,6 +123,8 @@ export const HomePage: React.FC<HomePageProps> = ({
     movies: null,
     series: null,
     years: null,
+    korean: null,
+    animation: null,
   });
   const [sectionLoaded, setSectionLoaded] = useState<Record<SectionKey, boolean>>({
     recentlyAdded: false,
@@ -119,6 +134,8 @@ export const HomePage: React.FC<HomePageProps> = ({
     movies: false,
     series: false,
     years: false,
+    korean: false,
+    animation: false,
   });
 
   // Filtered catalogue grid state (for category tabs, search, filters, or See All)
@@ -140,6 +157,18 @@ export const HomePage: React.FC<HomePageProps> = ({
   // Active filter state — default to Newest Added across Movies, Series, and See All grids
   const [filters, setFilters] = useState<CatalogFilterState>(() =>
     restoredGrid ? { ...restoredGrid.filters } : { sort: 'first_added' }
+  );
+  const [dedicatedCategoryGrid, setDedicatedCategoryGrid] = useState<DedicatedCategoryGrid>(() =>
+    restoredGrid?.dedicatedCategoryGrid ?? null
+  );
+  const [dedicatedSeriesFilter, setDedicatedSeriesFilter] = useState<'' | '0' | '1'>(() =>
+    restoredGrid?.dedicatedSeriesFilter ?? ''
+  );
+  const [dedicatedSubcategoryFilter, setDedicatedSubcategoryFilter] = useState<'' | 'anime' | 'western' | 'indian'>(() =>
+    restoredGrid?.dedicatedSubcategoryFilter ?? ''
+  );
+  const [dedicatedSortFilter, setDedicatedSortFilter] = useState<'featured' | 'newest_added' | 'rating' | 'year'>(() =>
+    restoredGrid?.dedicatedSortFilter ?? 'featured'
   );
 
   // Explicit view mode: 'discovery' (default landing rows) vs 'grid' (filtered catalogue)
@@ -197,6 +226,8 @@ export const HomePage: React.FC<HomePageProps> = ({
   const yearsLazy = useLazySection({ enabled: isDiscoveryActive });
   const moviesLazy = useLazySection({ enabled: isDiscoveryActive });
   const seriesLazy = useLazySection({ enabled: isDiscoveryActive });
+  const koreanLazy = useLazySection({ enabled: isDiscoveryActive });
+  const animationLazy = useLazySection({ enabled: isDiscoveryActive });
 
   // Viewer-identity isolation: clear personalized recommendations when active viewer changes
   const prevUsernameRef = useRef<string | null | undefined>(username);
@@ -606,6 +637,66 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
   }, []);
 
+  const fetchKoreanSection = useCallback(async (seq: number) => {
+    setSectionLoading((prev) => ({ ...prev, korean: true }));
+    setSectionError((prev) => ({ ...prev, korean: null }));
+    try {
+      const fn = getKoreanDiscovery;
+      if (typeof fn !== 'function') {
+        setSectionLoaded((prev) => ({ ...prev, korean: true }));
+        return;
+      }
+      const res = await fn({ limit: CATEGORY_DISCOVERY_PAGE_SIZE, page: 1 });
+      if (discoverySeqRef.current !== seq) return;
+      setKoreanItems(res?.items || []);
+      setSectionLoaded((prev) => ({ ...prev, korean: true }));
+    } catch (err: any) {
+      if (discoverySeqRef.current !== seq) return;
+      if (String(err?.message || '').includes('No "getKoreanDiscovery" export')) {
+        setSectionLoaded((prev) => ({ ...prev, korean: true }));
+        return;
+      }
+      setSectionError((prev) => ({
+        ...prev,
+        korean: err?.message || 'Unable to load Korean titles.',
+      }));
+    } finally {
+      if (discoverySeqRef.current === seq) {
+        setSectionLoading((prev) => ({ ...prev, korean: false }));
+      }
+    }
+  }, []);
+
+  const fetchAnimationSection = useCallback(async (seq: number) => {
+    setSectionLoading((prev) => ({ ...prev, animation: true }));
+    setSectionError((prev) => ({ ...prev, animation: null }));
+    try {
+      const fn = getAnimationDiscovery;
+      if (typeof fn !== 'function') {
+        setSectionLoaded((prev) => ({ ...prev, animation: true }));
+        return;
+      }
+      const res = await fn({ limit: CATEGORY_DISCOVERY_PAGE_SIZE, page: 1 });
+      if (discoverySeqRef.current !== seq) return;
+      setAnimationItems(res?.items || []);
+      setSectionLoaded((prev) => ({ ...prev, animation: true }));
+    } catch (err: any) {
+      if (discoverySeqRef.current !== seq) return;
+      if (String(err?.message || '').includes('No "getAnimationDiscovery" export')) {
+        setSectionLoaded((prev) => ({ ...prev, animation: true }));
+        return;
+      }
+      setSectionError((prev) => ({
+        ...prev,
+        animation: err?.message || 'Unable to load Animation titles.',
+      }));
+    } finally {
+      if (discoverySeqRef.current === seq) {
+        setSectionLoading((prev) => ({ ...prev, animation: false }));
+      }
+    }
+  }, []);
+
   // Priority 1: On initial Home open, ONLY fetch critical first-viewport data (Hero + Recently Added).
   // Below-the-fold sections (Trending, Evergreen/Recommended, Upgraded, Years, Movies, Series) load
   // progressively via IntersectionObserver as the user approaches them.
@@ -668,6 +759,22 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
   }, [isDiscoveryActive, discoveryWave, seriesLazy.isTriggered, fetchSeriesSection]);
 
+  useEffect(() => {
+    if (!isDiscoveryActive || discoveryWave === 0) return;
+    if (koreanLazy.isTriggered && !fetchedSectionsRef.current.has('korean')) {
+      fetchedSectionsRef.current.add('korean');
+      void fetchKoreanSection(discoverySeqRef.current);
+    }
+  }, [isDiscoveryActive, discoveryWave, koreanLazy.isTriggered, fetchKoreanSection]);
+
+  useEffect(() => {
+    if (!isDiscoveryActive || discoveryWave === 0) return;
+    if (animationLazy.isTriggered && !fetchedSectionsRef.current.has('animation')) {
+      fetchedSectionsRef.current.add('animation');
+      void fetchAnimationSection(discoverySeqRef.current);
+    }
+  }, [isDiscoveryActive, discoveryWave, animationLazy.isTriggered, fetchAnimationSection]);
+
   // Fetch filtered catalogue grid
   const fetchFilteredGrid = useCallback(
     async (pageToFetch: number = 1, append: boolean = false) => {
@@ -680,6 +787,42 @@ export const HomePage: React.FC<HomePageProps> = ({
       }
 
       try {
+        if (dedicatedCategoryGrid === 'korean' || dedicatedCategoryGrid === 'animation') {
+          const seriesOpt =
+            dedicatedSeriesFilter === '0' ? 0 : dedicatedSeriesFilter === '1' ? 1 : undefined;
+          const res =
+            dedicatedCategoryGrid === 'korean'
+              ? await getKoreanDiscovery({
+                  limit: CATEGORY_DISCOVERY_PAGE_SIZE,
+                  page: pageToFetch,
+                  series: seriesOpt,
+                  sort: dedicatedSortFilter,
+                })
+              : await getAnimationDiscovery({
+                  limit: CATEGORY_DISCOVERY_PAGE_SIZE,
+                  page: pageToFetch,
+                  series: seriesOpt,
+                  subcategory: dedicatedSubcategoryFilter || undefined,
+                  sort: dedicatedSortFilter,
+                });
+
+          const newItems = res.items || [];
+          if (append) {
+            setCatalogMovies((prev) => {
+              const existingIds = new Set(prev.map((m) => m.id));
+              const unique = newItems.filter((m) => !existingIds.has(m.id));
+              return [...prev, ...unique];
+            });
+          } else {
+            setCatalogMovies(newItems);
+          }
+
+          setTotalCatalogCount(res.total || 0);
+          setCurrentPage(pageToFetch);
+          setHasMore(Boolean(res.has_more));
+          return;
+        }
+
         const seriesParam =
           activeCategory.series !== undefined
             ? activeCategory.series
@@ -731,7 +874,15 @@ export const HomePage: React.FC<HomePageProps> = ({
         isLoadingMoreRef.current = false;
       }
     },
-    [activeCategory, filters, preferences.default_sort]
+    [
+      activeCategory,
+      filters,
+      preferences.default_sort,
+      dedicatedCategoryGrid,
+      dedicatedSeriesFilter,
+      dedicatedSubcategoryFilter,
+      dedicatedSortFilter,
+    ]
   );
 
   const prevCategoryRef = useRef<CategorySelection>(activeCategory);
@@ -756,6 +907,10 @@ export const HomePage: React.FC<HomePageProps> = ({
     ) {
       persistedHomeGridState = null;
       pendingRestoreScrollYRef.current = null;
+      setDedicatedCategoryGrid(null);
+      setDedicatedSeriesFilter('');
+      setDedicatedSubcategoryFilter('');
+      setDedicatedSortFilter('featured');
       setViewMode('discovery');
       setGridTitle('All Titles');
       setFilters({ sort: 'first_added' });
@@ -764,6 +919,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
 
     if (isFilteredCategory) {
+      setDedicatedCategoryGrid(null);
       setViewMode('grid');
       // Set section title
       if (activeCategory.genre) {
@@ -827,28 +983,51 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   // Handlers for "See All" actions
   const handleSeeAllRecentlyAdded = () => {
+    setDedicatedCategoryGrid(null);
     setFilters({ sort: 'first_added' });
     setGridTitle('Recently Added to CINEMY');
     setViewMode('grid');
   };
 
   const handleSeeAllRecentlyUpgraded = () => {
+    setDedicatedCategoryGrid(null);
     setFilters({ sort: 'recently_upgraded' });
     setGridTitle('Recently Upgraded Quality');
     setViewMode('grid');
   };
 
   const handleSeeAllMovies = () => {
+    setDedicatedCategoryGrid(null);
     setFilters((prev) => ({ ...prev, sort: 'first_added' }));
     onSelectCategory({ category: 'movies', series: 0 });
   };
 
   const handleSeeAllSeries = () => {
+    setDedicatedCategoryGrid(null);
     setFilters((prev) => ({ ...prev, sort: 'first_added' }));
     onSelectCategory({ category: 'series', series: 1 });
   };
 
+  const handleSeeAllKorean = () => {
+    setDedicatedCategoryGrid('korean');
+    setDedicatedSeriesFilter('');
+    setDedicatedSubcategoryFilter('');
+    setDedicatedSortFilter('featured');
+    setGridTitle('Korean');
+    setViewMode('grid');
+  };
+
+  const handleSeeAllAnimation = () => {
+    setDedicatedCategoryGrid('animation');
+    setDedicatedSeriesFilter('');
+    setDedicatedSubcategoryFilter('');
+    setDedicatedSortFilter('featured');
+    setGridTitle('Animation');
+    setViewMode('grid');
+  };
+
   const handleSelectYear = (year: string) => {
+    setDedicatedCategoryGrid(null);
     setFilters((prev) => ({ ...prev, year }));
     setGridTitle(year === 'older' ? 'Classic Cinema (Pre-2020)' : `Release Year: ${year}`);
     setViewMode('grid');
@@ -857,6 +1036,10 @@ export const HomePage: React.FC<HomePageProps> = ({
   const handleResetToDiscovery = () => {
     persistedHomeGridState = null;
     pendingRestoreScrollYRef.current = null;
+    setDedicatedCategoryGrid(null);
+    setDedicatedSeriesFilter('');
+    setDedicatedSubcategoryFilter('');
+    setDedicatedSortFilter('featured');
     handleClearFilters();
     onResetCategory();
     setViewMode('discovery');
@@ -902,6 +1085,10 @@ export const HomePage: React.FC<HomePageProps> = ({
           viewMode: 'grid',
           gridTitle,
           filters: { ...filters },
+          dedicatedCategoryGrid,
+          dedicatedSeriesFilter,
+          dedicatedSubcategoryFilter,
+          dedicatedSortFilter,
           scrollY: typeof window !== 'undefined' ? window.scrollY : 0,
           resetToken: activeCategory.resetToken,
         };
@@ -914,6 +1101,8 @@ export const HomePage: React.FC<HomePageProps> = ({
         ...recommendedItems,
         ...allMoviesPreview,
         ...allSeriesPreview,
+        ...koreanItems,
+        ...animationItems,
         ...catalogMovies,
       ];
       const found = allTitles.find((m) => m.id === id);
@@ -1128,6 +1317,44 @@ export const HomePage: React.FC<HomePageProps> = ({
                 seeAllLabel="Explore All Series"
               />
             </div>
+
+            {/* Section 7: Korean (Priority 2 — lazy-loaded, up to 30 eligible titles) */}
+            <div ref={koreanLazy.ref} data-lazy-section="korean">
+              {(!sectionLoaded.korean || sectionLoading.korean || Boolean(sectionError.korean) || koreanItems.length > 0) && (
+                <DiscoveryRow
+                  id="section-korean"
+                  title="Korean"
+                  icon={<Globe2 size={18} strokeWidth={2} />}
+                  items={koreanItems}
+                  loading={!koreanLazy.isTriggered || sectionLoading.korean}
+                  error={sectionError.korean}
+                  onRetry={() => void fetchKoreanSection(discoverySeqRef.current)}
+                  onSelectMovie={handleCardClick}
+                  onSeeAll={handleSeeAllKorean}
+                  seeAllLabel="See All"
+                  emptyMessage="No Korean titles available right now."
+                />
+              )}
+            </div>
+
+            {/* Section 8: Animation (Priority 2 — lazy-loaded, up to 30 eligible titles) */}
+            <div ref={animationLazy.ref} data-lazy-section="animation">
+              {(!sectionLoaded.animation || sectionLoading.animation || Boolean(sectionError.animation) || animationItems.length > 0) && (
+                <DiscoveryRow
+                  id="section-animation"
+                  title="Animation"
+                  icon={<Palette size={18} strokeWidth={2} />}
+                  items={animationItems}
+                  loading={!animationLazy.isTriggered || sectionLoading.animation}
+                  error={sectionError.animation}
+                  onRetry={() => void fetchAnimationSection(discoverySeqRef.current)}
+                  onSelectMovie={handleCardClick}
+                  onSeeAll={handleSeeAllAnimation}
+                  seeAllLabel="See All"
+                  emptyMessage="No Animation titles available right now."
+                />
+              )}
+            </div>
           </>
         ) : (
           /* VIEW MODE 2: FILTERED CATALOGUE GRID */
@@ -1143,6 +1370,53 @@ export const HomePage: React.FC<HomePageProps> = ({
               </button>
             </div>
 
+            {dedicatedCategoryGrid && (
+              <div className="filter-bar" role="region" aria-label={`${gridTitle} filters`} style={{ marginBottom: '16px' }}>
+                <div className="filter-controls">
+                  <select
+                    aria-label="Filter by format"
+                    className="filter-select"
+                    value={dedicatedSeriesFilter}
+                    onChange={(e) => setDedicatedSeriesFilter(e.target.value as '' | '0' | '1')}
+                  >
+                    <option value="">All Formats</option>
+                    <option value="0">Movies</option>
+                    <option value="1">Series</option>
+                  </select>
+
+                  {dedicatedCategoryGrid === 'animation' && (
+                    <select
+                      aria-label="Filter by animation region"
+                      className="filter-select"
+                      value={dedicatedSubcategoryFilter}
+                      onChange={(e) =>
+                        setDedicatedSubcategoryFilter(e.target.value as '' | 'anime' | 'western' | 'indian')
+                      }
+                    >
+                      <option value="">All Animation</option>
+                      <option value="anime">Anime</option>
+                      <option value="western">Western</option>
+                      <option value="indian">Indian</option>
+                    </select>
+                  )}
+
+                  <select
+                    aria-label="Sort titles"
+                    className="filter-select"
+                    value={dedicatedSortFilter}
+                    onChange={(e) =>
+                      setDedicatedSortFilter(e.target.value as 'featured' | 'newest_added' | 'rating' | 'year')
+                    }
+                  >
+                    <option value="featured">Sort: Featured</option>
+                    <option value="newest_added">Sort: Newest Added</option>
+                    <option value="rating">Sort: Top Rated</option>
+                    <option value="year">Sort: Release Year</option>
+                  </select>
+                </div>
+              </div>
+            )}
+
             {gridLoading ? (
               <LoadingSkeleton count={18} />
             ) : (
@@ -1156,11 +1430,15 @@ export const HomePage: React.FC<HomePageProps> = ({
                   onLoadMore={handleLoadMore}
                   onSelectMovie={handleCardClick}
                   onResetFilters={handleResetToDiscovery}
-                  filters={filters}
-                  onChangeFilter={handleChangeFilter}
-                  onClearFilters={handleClearFilters}
+                  filters={dedicatedCategoryGrid ? undefined : filters}
+                  onChangeFilter={dedicatedCategoryGrid ? undefined : handleChangeFilter}
+                  onClearFilters={dedicatedCategoryGrid ? undefined : handleClearFilters}
                   isUpgradeView={filters.sort === 'recently_upgraded'}
-                  fiveColumnLayout={filters.sort === 'first_added' || filters.sort === 'newest_added'}
+                  fiveColumnLayout={
+                    Boolean(dedicatedCategoryGrid) ||
+                    filters.sort === 'first_added' ||
+                    filters.sort === 'newest_added'
+                  }
                 />
 
                 {paginationError && (

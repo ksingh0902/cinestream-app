@@ -32,6 +32,7 @@ export interface MovieItem {
   hero_role?: string;
   hero_reason?: string;
   hero_score?: number;
+  animation_subcategory?: 'anime' | 'western' | 'indian' | 'other' | string;
 }
 
 export interface CatalogResponse {
@@ -80,6 +81,17 @@ export interface PopularResponse {
   total: number;
   items: MovieItem[];
   mode: 'evergreen_picks' | 'evergreen_popular';
+}
+
+export interface CategoryDiscoveryResponse {
+  total: number;
+  page: number;
+  per_page: number;
+  has_more: boolean;
+  items: MovieItem[];
+  mode: 'korean_discovery' | 'animation_discovery' | string;
+  category: 'korean' | 'animation' | string;
+  date_key?: string;
 }
 
 export interface YearCountItem {

@@ -9,6 +9,11 @@ from .popular import (
 )
 from .recommendations import get_recommended_titles, invalidate_recommendations_cache
 from .hero import get_hero_titles, invalidate_hero_cache
+from .categories import (
+    get_animation_titles,
+    get_korean_titles,
+    invalidate_category_cache,
+)
 
 
 def invalidate_discovery_cache() -> None:
@@ -16,6 +21,7 @@ def invalidate_discovery_cache() -> None:
     invalidate_evergreen_cache()
     invalidate_recommendations_cache()
     invalidate_hero_cache()
+    invalidate_category_cache()
 
 
 __all__ = [
@@ -25,10 +31,13 @@ __all__ = [
     "get_evergreen",
     "get_popular_titles",
     "get_recommended_titles",
+    "get_korean_titles",
+    "get_animation_titles",
     "invalidate_hero_cache",
     "invalidate_trending_cache",
     "invalidate_evergreen_cache",
     "invalidate_popular_cache",
     "invalidate_recommendations_cache",
+    "invalidate_category_cache",
     "invalidate_discovery_cache",
 ]

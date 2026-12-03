@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { ChevronLeft, ChevronRight, ArrowRight } from 'lucide-react';
 import { MovieItem } from '../../types/catalogue';
 import { ContentCard } from './ContentCard';
@@ -41,6 +41,52 @@ export const DiscoveryRow: React.FC<DiscoveryRowProps> = ({
   onLoadMoreHorizontal,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const updateScrollBounds = useCallback(() => {
+    const container = scrollContainerRef.current;
+    if (!container) {
+      setCanScrollLeft(false);
+      setCanScrollRight(false);
+      return;
+    }
+    const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+    const hasHorizontalOverflow = maxScrollLeft > 2;
+    setCanScrollLeft(hasHorizontalOverflow && container.scrollLeft > 2);
+    setCanScrollRight(
+      (hasHorizontalOverflow && container.scrollLeft < maxScrollLeft - 2) ||
+      Boolean(hasMoreHorizontal)
+    );
+  }, [hasMoreHorizontal]);
+
+  useEffect(() => {
+    if (loading || error || items.length === 0) {
+      setCanScrollLeft(false);
+      setCanScrollRight(false);
+      return;
+    }
+    updateScrollBounds();
+    const rafId = typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+      ? window.requestAnimationFrame(updateScrollBounds)
+      : null;
+
+    const container = scrollContainerRef.current;
+    let resizeObserver: ResizeObserver | null = null;
+    if (container && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => updateScrollBounds());
+      resizeObserver.observe(container);
+    }
+    window.addEventListener('resize', updateScrollBounds);
+
+    return () => {
+      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+      if (resizeObserver) resizeObserver.disconnect();
+      window.removeEventListener('resize', updateScrollBounds);
+    };
+  }, [items.length, loading, error, updateScrollBounds]);
 
   const maybeLoadMoreHorizontal = (projectedScrollLeft?: number) => {
     if (!hasMoreHorizontal || loadingMoreHorizontal || !onLoadMoreHorizontal) return;
@@ -54,14 +100,22 @@ export const DiscoveryRow: React.FC<DiscoveryRowProps> = ({
   };
 
   const handleScroll = (direction: 'left' | 'right') => {
-    if (!scrollContainerRef.current) return;
     const container = scrollContainerRef.current;
-    const cardWidth = 175; // Approx card width + gap
-    const scrollAmount = direction === 'left' ? -cardWidth * 3 : cardWidth * 3;
+    if (!container) return;
+    const firstCard = container.querySelector('.discovery-card-wrapper') as HTMLElement | null;
+    const cardStep = firstCard && firstCard.offsetWidth > 0 ? firstCard.offsetWidth + 14 : 174;
+    // Scroll smoothly by ~3.5 cards per click
+    const delta = Math.round(cardStep * 3.5);
+    const scrollAmount = direction === 'left' ? -delta : delta;
     container.scrollBy({ left: scrollAmount, behavior: 'smooth' });
     if (direction === 'right') {
       maybeLoadMoreHorizontal(container.scrollLeft + scrollAmount);
     }
+  };
+
+  const handleTrackScroll = () => {
+    updateScrollBounds();
+    maybeLoadMoreHorizontal();
   };
 
   return (
@@ -85,25 +139,6 @@ export const DiscoveryRow: React.FC<DiscoveryRowProps> = ({
               <ArrowRight size={14} strokeWidth={2} />
             </button>
           )}
-
-          <div className="discovery-nav-buttons">
-            <button
-              type="button"
-              className="discovery-nav-btn left"
-              onClick={() => handleScroll('left')}
-              aria-label={`Scroll ${title} left`}
-            >
-              <ChevronLeft size={20} strokeWidth={2} />
-            </button>
-            <button
-              type="button"
-              className="discovery-nav-btn right"
-              onClick={() => handleScroll('right')}
-              aria-label={`Scroll ${title} right`}
-            >
-              <ChevronRight size={20} strokeWidth={2} />
-            </button>
-          </div>
         </div>
       </div>
 
@@ -131,25 +166,53 @@ export const DiscoveryRow: React.FC<DiscoveryRowProps> = ({
           <p>{emptyMessage}</p>
         </div>
       ) : (
-        <div
-          className="discovery-row-track"
-          ref={scrollContainerRef}
-          onScroll={() => maybeLoadMoreHorizontal()}
-        >
-          {items.map((movie) => (
-            <div key={`${id}-card-${movie.id}`} className="discovery-card-wrapper">
-              <ContentCard
-                movie={movie}
-                onSelect={onSelectMovie}
-                upgradeBadge={isUpgradeRow ? (movie.latest_quality_transition || movie.upgradeBadge || 'HD UPGRADE') : undefined}
-              />
-            </div>
-          ))}
-          {loadingMoreHorizontal && (
-            <div className="discovery-card-wrapper" aria-label={`Loading more ${title}`}>
-              <LoadingSkeleton count={2} />
-            </div>
-          )}
+        <div className="discovery-carousel-stage">
+          <button
+            type="button"
+            className="discovery-nav-btn left"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (canScrollLeft) handleScroll('left');
+            }}
+            disabled={!canScrollLeft}
+            aria-label={`Scroll ${title} left`}
+          >
+            <ChevronLeft size={22} strokeWidth={2.2} />
+          </button>
+
+          <div
+            className="discovery-row-track"
+            ref={scrollContainerRef}
+            onScroll={handleTrackScroll}
+          >
+            {items.map((movie) => (
+              <div key={`${id}-card-${movie.id}`} className="discovery-card-wrapper">
+                <ContentCard
+                  movie={movie}
+                  onSelect={onSelectMovie}
+                  upgradeBadge={isUpgradeRow ? (movie.latest_quality_transition || movie.upgradeBadge || 'HD UPGRADE') : undefined}
+                />
+              </div>
+            ))}
+            {loadingMoreHorizontal && (
+              <div className="discovery-card-wrapper" aria-label={`Loading more ${title}`}>
+                <LoadingSkeleton count={2} />
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="discovery-nav-btn right"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (canScrollRight) handleScroll('right');
+            }}
+            disabled={!canScrollRight}
+            aria-label={`Scroll ${title} right`}
+          >
+            <ChevronRight size={22} strokeWidth={2.2} />
+          </button>
         </div>
       )}
     </section>

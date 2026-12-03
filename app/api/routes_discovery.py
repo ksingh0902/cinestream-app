@@ -5,6 +5,12 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from ..discovery.categories import (
+    DEFAULT_CATEGORY_LIMIT,
+    MAX_CATEGORY_LIMIT,
+    get_animation_titles,
+    get_korean_titles,
+)
 from ..discovery.hero import (
     DEFAULT_HERO_LIMIT,
     MAX_HERO_LIMIT,
@@ -117,4 +123,33 @@ def discovery_recommended(
         limit=limit,
         seed_ids=_parse_id_csv(seed_ids),
         exclude_ids=_parse_id_csv(exclude_ids),
+    )
+
+
+@router.get("/api/discovery/korean")
+def discovery_korean(
+    limit: int = Query(default=DEFAULT_CATEGORY_LIMIT, ge=1, le=MAX_CATEGORY_LIMIT),
+    page: int = Query(default=1, ge=1),
+    series: Optional[int] = Query(default=None, ge=0, le=1),
+    sort: str = Query(default="featured", max_length=32),
+):
+    """Dedicated Korean discovery section & paginated See All feed (default 30/page)."""
+    return get_korean_titles(limit=limit, page=page, series=series, sort=sort)
+
+
+@router.get("/api/discovery/animation")
+def discovery_animation(
+    limit: int = Query(default=DEFAULT_CATEGORY_LIMIT, ge=1, le=MAX_CATEGORY_LIMIT),
+    page: int = Query(default=1, ge=1),
+    series: Optional[int] = Query(default=None, ge=0, le=1),
+    subcategory: Optional[str] = Query(default=None, max_length=24),
+    sort: str = Query(default="featured", max_length=32),
+):
+    """Dedicated Animation discovery section & paginated See All feed (default 30/page)."""
+    return get_animation_titles(
+        limit=limit,
+        page=page,
+        series=series,
+        subcategory=subcategory,
+        sort=sort,
     )
