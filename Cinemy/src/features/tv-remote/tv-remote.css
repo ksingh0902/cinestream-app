@@ -312,7 +312,7 @@
 
 .tv-seek-slider {
   width: 100%;
-  accent-color: var(--accent, #ff7b39);
+  accent-color: var(--accent, #ff5a4e);
   cursor: pointer;
 }
 
@@ -345,7 +345,7 @@
   border-radius: 18px;
   background: radial-gradient(
     circle at 50% 45%,
-    rgba(255, 123, 57, 0.08) 0%,
+    rgba(255, 90, 78, 0.08) 0%,
     rgba(20, 24, 34, 0.92) 72%
   );
   border: 1px solid var(--border-glass, rgba(255, 255, 255, 0.12));
@@ -363,22 +363,22 @@
 }
 
 .tv-touchpad-surface:focus-visible {
-  border-color: var(--accent, #ff7b39);
-  box-shadow: 0 0 0 2px var(--accent-glow, rgba(255, 123, 57, 0.28));
+  border-color: var(--accent, #ff5a4e);
+  box-shadow: 0 0 0 2px var(--accent-glow, rgba(255, 90, 78, 0.28));
 }
 
 .tv-touchpad-surface.active {
-  border-color: var(--accent-border, rgba(255, 123, 57, 0.45));
+  border-color: var(--accent-border, rgba(255, 90, 78, 0.45));
   background: radial-gradient(
     circle at 50% 45%,
-    rgba(255, 123, 57, 0.14) 0%,
+    rgba(255, 90, 78, 0.14) 0%,
     rgba(20, 24, 34, 0.96) 72%
   );
 }
 
 .tv-touchpad-surface.feedback-select {
-  border-color: var(--accent, #ff7b39);
-  box-shadow: 0 0 20px var(--accent-glow, rgba(255, 123, 57, 0.35));
+  border-color: var(--accent, #ff5a4e);
+  box-shadow: 0 0 20px var(--accent-glow, rgba(255, 90, 78, 0.35));
 }
 
 .tv-touchpad-surface.disabled {
@@ -415,9 +415,9 @@
   letter-spacing: 0.08em;
   padding: 4px 12px;
   border-radius: 999px;
-  color: var(--accent, #ff7b39);
-  background: var(--accent-subtle, rgba(255, 123, 57, 0.12));
-  border: 1px solid var(--accent-border, rgba(255, 123, 57, 0.35));
+  color: var(--accent, #ff5a4e);
+  background: var(--accent-subtle, rgba(255, 90, 78, 0.12));
+  border: 1px solid var(--accent-border, rgba(255, 90, 78, 0.35));
 }
 
 /* Subtle edge ticks suggesting 4-way swipe without looking like buttons */
@@ -465,7 +465,7 @@
 .tv-touchpad-surface.feedback-navigate_down .tv-touchpad-edge-bottom,
 .tv-touchpad-surface.feedback-navigate_left .tv-touchpad-edge-left,
 .tv-touchpad-surface.feedback-navigate_right .tv-touchpad-edge-right {
-  background: var(--accent, #ff7b39);
+  background: var(--accent, #ff5a4e);
 }
 
 .tv-secondary-nav-row {

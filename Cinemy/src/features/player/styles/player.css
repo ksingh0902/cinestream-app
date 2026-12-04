@@ -282,7 +282,7 @@ button.btn-retry:hover {
   border-color: var(--accent, #ea580c);
   color: #fff;
   font-weight: 700;
-  box-shadow: 0 2px 8px rgba(255, 123, 57, 0.35);
+  box-shadow: 0 2px 8px rgba(255, 90, 78, 0.35);
 }
 
 /* --------------------------------------------------------------------------
@@ -715,7 +715,7 @@ dialog.next-ep-popup[open],
   font-weight: 700;
   cursor: pointer;
   margin: 12px auto 6px;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.6), 0 0 12px rgba(255, 123, 57, 0.35);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.6), 0 0 12px rgba(255, 90, 78, 0.35);
   transition: transform 0.15s, background 0.15s, box-shadow 0.15s;
   z-index: 10;
 }
@@ -727,7 +727,7 @@ dialog.next-ep-popup[open],
   background: var(--accent, #ea580c);
   color: #fff;
   outline: 2.5px solid #fff;
-  box-shadow: 0 6px 24px rgba(255, 123, 57, 0.6);
+  box-shadow: 0 6px 24px rgba(255, 90, 78, 0.6);
 }
 
 .series-seasons-wrap {
@@ -755,7 +755,7 @@ dialog.next-ep-popup[open],
 }
 
 .seasons-count-badge {
-  background: rgba(255, 123, 57, 0.16);
+  background: rgba(255, 90, 78, 0.16);
   color: var(--accent, #ea580c);
   padding: 1px 7px;
   border-radius: 9999px;
@@ -803,7 +803,7 @@ dialog.next-ep-popup[open],
   border-color: var(--accent, #ea580c);
   color: #fff;
   font-weight: 700;
-  box-shadow: 0 2px 8px rgba(255, 123, 57, 0.35);
+  box-shadow: 0 2px 8px rgba(255, 90, 78, 0.35);
 }
 
 .episodes-grid {
@@ -835,7 +835,7 @@ dialog.next-ep-popup[open],
 
 .ep-chip:hover {
   border-color: var(--accent, #ea580c);
-  background: rgba(255, 123, 57, 0.12);
+  background: rgba(255, 90, 78, 0.12);
   color: var(--accent, #ea580c);
 }
 
@@ -844,7 +844,7 @@ dialog.next-ep-popup[open],
   border-color: var(--accent, #ea580c);
   color: #fff;
   font-weight: 700;
-  box-shadow: 0 2px 8px rgba(255, 123, 57, 0.4);
+  box-shadow: 0 2px 8px rgba(255, 90, 78, 0.4);
 }
 
 /* TV Remote D-Pad Focus Ring Parity (Vanilla L2337-2354) */

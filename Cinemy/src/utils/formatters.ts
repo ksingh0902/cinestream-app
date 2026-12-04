@@ -17,10 +17,10 @@ export function getPosterFallbackSvg(title: string, year?: string | null): strin
     </defs>
     <rect width="300" height="450" fill="url(#bg)"/>
     <rect x="1" y="1" width="298" height="448" fill="none" stroke="#262932" stroke-width="2"/>
-    <g transform="translate(150, 180)" fill="#ff7b39" opacity="0.8">
+    <g transform="translate(150, 180)" fill="#ff5a4e" opacity="0.8">
       <path d="M-24 -24 h48 v48 h-48 z" fill="none"/>
-      <path d="M-18 -12 h36 v24 h-36 z" fill="#ff7b39" opacity="0.3"/>
-      <polygon points="-6,-6 -6,6 8,0" fill="#ff7b39"/>
+      <path d="M-18 -12 h36 v24 h-36 z" fill="#ff5a4e" opacity="0.3"/>
+      <polygon points="-6,-6 -6,6 8,0" fill="#ff5a4e"/>
     </g>
     <text x="150" y="270" font-family="system-ui, sans-serif" font-size="16" font-weight="700" fill="#ececed" text-anchor="middle">
       ${safeTitle}
