@@ -947,14 +947,13 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
   }, [activeCategory, isFilteredCategory, viewMode, fetchDiscoveryData, fetchFilteredGrid]);
 
-  // Restore scroll position once the See All grid finishes loading after Back navigation
+  // Always start at the top when returning to a See All grid after Back navigation
   useEffect(() => {
     if (viewMode === 'grid' && !gridLoading && catalogMovies.length > 0 && pendingRestoreScrollYRef.current !== null) {
-      const targetY = pendingRestoreScrollYRef.current;
       pendingRestoreScrollYRef.current = null;
       requestAnimationFrame(() => {
         if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
-          window.scrollTo({ top: targetY, behavior: 'auto' });
+          window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
         }
       });
     }
@@ -1045,6 +1044,9 @@ export const HomePage: React.FC<HomePageProps> = ({
     setViewMode('discovery');
     setGridTitle('All Titles');
     fetchDiscoveryData();
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
   };
 
   const triggerPlay = (target: PlaybackTarget) => {

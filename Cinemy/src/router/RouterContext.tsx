@@ -56,11 +56,32 @@ export const RouterProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return '';
   });
 
-  // Listen to browser Back/Forward (popstate)
+  // Disable browser automatic mid-page scroll restoration and always scroll to top on Back/Forward
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if ('scrollRestoration' in window.history) {
+      try {
+        window.history.scrollRestoration = 'manual';
+      } catch {}
+    }
+
+    const scrollToTop = () => {
+      if (typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (typeof window.scrollTo === 'function') {
+            window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+          }
+        });
+      }
+    };
+
     const handlePopState = () => {
       setPath(window.location.pathname || '/');
       setSearch(window.location.search || '');
+      scrollToTop();
     };
 
     window.addEventListener('popstate', handlePopState);
@@ -85,7 +106,7 @@ export const RouterProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       setSearch(targetSearch ? `?${targetSearch}` : '');
 
       if (options.scroll !== false) {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
       }
     },
     []

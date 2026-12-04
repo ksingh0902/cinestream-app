@@ -29,7 +29,7 @@ body.watch-page .main-content > *:not(#overlay):not(.prod-player-overlay) {
   min-height: 100vh;
   width: 100%;
   max-width: none;
-  padding: 18px 22px 90px;
+  padding: calc(env(safe-area-inset-top, 0px) + 18px) 22px calc(env(safe-area-inset-bottom, 0px) + 90px);
   overflow: visible !important;
   overscroll-behavior: auto !important;
   touch-action: pan-y !important;
@@ -86,8 +86,8 @@ body.watch-page .main-content > *:not(#overlay):not(.prod-player-overlay) {
 .btn-watch-back:hover,
 .btn-watch-back:focus,
 .btn-watch-back:focus-visible {
-  border-color: var(--accent, #ea580c);
-  outline: 3px solid rgba(249, 115, 22, 0.65);
+  border-color: var(--accent, #ff5a4e);
+  outline: 3px solid rgba(255, 90, 78, 0.65);
 }
 
 .watch-kicker {
@@ -173,7 +173,7 @@ button.btn-close {
 }
 
 button.btn-close:hover {
-  background: #ff9359;
+  background: var(--accent-hover, #ff7369);
 }
 
 button.btn-retry {
@@ -927,7 +927,7 @@ dialog.next-ep-popup[open],
 @media (max-width: 700px) {
   #overlay,
   .prod-player-overlay {
-    padding: 12px 10px 60px;
+    padding: calc(env(safe-area-inset-top, 0px) + 16px) calc(env(safe-area-inset-right, 0px) + 12px) calc(env(safe-area-inset-bottom, 0px) + 84px) calc(env(safe-area-inset-left, 0px) + 12px);
   }
 
   #overlay .row,

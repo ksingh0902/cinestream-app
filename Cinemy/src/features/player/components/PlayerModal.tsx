@@ -2441,10 +2441,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       return () => {
         clearTimeout(focusTimer);
         document.body.classList.remove('watch-page');
-        const savedScroll = homeScrollYRef.current;
-        if (savedScroll > 0) {
-          setTimeout(() => window.scrollTo({ top: savedScroll, behavior: 'auto' }), 0);
-        }
+        setTimeout(() => {
+          if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+            window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+          }
+        }, 0);
       };
     } else {
       document.body.classList.remove('watch-page');
