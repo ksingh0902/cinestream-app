@@ -5,7 +5,7 @@ import time
 from typing import Iterator
 
 from config import CRAWL_DELAY, SITE_MIRRORS
-from .extract import parse_listing, parse_pagination, parse_detail, is_erotic_content
+from .extract import parse_listing, parse_pagination, parse_detail, is_erotic_content, is_allowed_crawl_year
 from .http import HttpClient
 from .store import connect, upsert, set_meta
 
@@ -22,15 +22,15 @@ SEEDS = [
     "/genre/unofficial-dubbed/", "/genre/bengali/",
     "/genre/tamil/", "/genre/telugu/", "/genre/malayalam/", "/genre/kannada/",
     "/genre/marathi/", "/genre/gujarati/", "/genre/punjabi/",
-] + [f"/release-year/{y}/" for y in range(2026, 1949, -1)]
+] + [f"/release-year/{y}/" for y in range(2026, 2020, -1)]
 
 
 def is_allowed_title(card: dict) -> bool:
     """Strictly reject erotic/softcore webseries and channels (Ullu, AltBalaji, etc.)
-
+    and pre-2021 titles (movies & series released in 2020 or earlier) in future crawls,
     while allowing mainstream 18+ titles (Game of Thrones, Person of Interest, etc.).
     """
-    return not is_erotic_content(card)
+    return (not is_erotic_content(card)) and is_allowed_crawl_year(card)
 
 
 def pick_base(http: HttpClient) -> str:

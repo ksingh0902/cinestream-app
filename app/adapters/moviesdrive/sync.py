@@ -209,6 +209,15 @@ def sync_moviesdrive(
                     for c in conns
                 )
 
+                if not exists_any:
+                    try:
+                        from scraper.extract import is_allowed_crawl_year, is_erotic_content
+                        if not is_allowed_crawl_year(it.year, it.title) or is_erotic_content({"title": it.title, "url": it.detail_url}):
+                            skipped += 1
+                            continue
+                    except Exception:
+                        pass
+
                 if not exists_any and is_movie_available_on_primary_sources:
                     try:
                         if is_movie_available_on_primary_sources(it.title, it.year):

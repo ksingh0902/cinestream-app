@@ -74,6 +74,13 @@ def sync_dooflix(
                     payload = json.load(f)
                 parsed = collect_movies(payload, f"file://{cfile.name}")
                 for m in parsed:
+                    try:
+                        from scraper.extract import is_allowed_crawl_year, is_erotic_content
+                        if not is_allowed_crawl_year(m.year, m.title) or is_erotic_content({"title": m.title}):
+                            skipped += 1
+                            continue
+                    except Exception:
+                        pass
                     if is_movie_available_on_primary_sources and is_movie_available_on_primary_sources(m.title, m.year):
                         skipped += 1
                         continue

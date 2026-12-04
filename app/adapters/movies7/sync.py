@@ -126,6 +126,14 @@ def sync_movies7(pages_per_category: int = 5) -> dict:
 
         for it in items:
             try:
+                from scraper.extract import is_allowed_crawl_year, is_erotic_content
+                if not is_allowed_crawl_year(it.year, it.title) or is_erotic_content({"title": it.title, "url": it.detail_url}):
+                    skipped += 1
+                    continue
+            except Exception:
+                pass
+
+            try:
                 from ...api.routes_catalog import is_movie_available_on_primary_sources
                 if is_movie_available_on_primary_sources(it.title, it.year):
                     skipped += 1

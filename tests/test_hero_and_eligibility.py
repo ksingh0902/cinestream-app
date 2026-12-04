@@ -162,6 +162,24 @@ class TestContentEligibilityAndSoftDiversity(unittest.TestCase):
         self.assertFalse(is_erotic_content(bollywood_hulchul))
         self.assertTrue(is_discovery_eligible(bollywood_hulchul))
 
+    def test_01c_crawler_only_allows_post_2020_movies_and_series(self):
+        from scraper.extract import MIN_CRAWL_YEAR, is_allowed_crawl_year
+        from scraper.crawl import is_allowed_title
+
+        self.assertEqual(MIN_CRAWL_YEAR, 2021)
+        # Rejected: 2020 and older (both movies & series)
+        self.assertFalse(is_allowed_crawl_year({"title": "Old Movie (2020)", "year": "2020", "is_series": 0}))
+        self.assertFalse(is_allowed_crawl_year({"title": "Old Series (2019) Season 1", "year": "2019", "is_series": 1}))
+        self.assertFalse(is_allowed_crawl_year(None, "Classic Film (1998)"))
+        self.assertFalse(is_allowed_title({"title": "Retro Series (2020) Season 1", "year": "2020", "is_series": 1}))
+
+        # Allowed: 2021+ (both movies & series) and untagged new releases without year
+        self.assertTrue(is_allowed_crawl_year({"title": "Movie 2021", "year": "2021", "is_series": 0}))
+        self.assertTrue(is_allowed_crawl_year({"title": "Panchayat (2026) Season 5", "year": "2026", "is_series": 1}))
+        self.assertTrue(is_allowed_crawl_year(None, "Fresh Release (2025)"))
+        self.assertTrue(is_allowed_crawl_year(None, "Untagged Brand New Series"))
+        self.assertTrue(is_allowed_title({"title": "New Hit (2024)", "year": "2024", "is_series": 0}))
+
     def test_02_evergreen_soft_diversity_caps_streaks_while_keeping_score_primary(self):
         # Case A: Strong movies and series within 8-pt score gap -> max 2 consecutive same type
         balanced_pool = [

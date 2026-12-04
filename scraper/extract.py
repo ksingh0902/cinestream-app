@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
@@ -67,6 +68,56 @@ def is_erotic_content(item: dict) -> bool:
 
     full_text = f"{title} {url} {genres_str} {synopsis}"
     return bool(EROTIC_REGEX.search(full_text))
+
+
+# Minimum release year for future crawler ingestion (both movies and series).
+# Default 2021 -> only ingest titles released after 2020 (2021+). Existing older
+# catalogue classics in the database are never deleted by this filter.
+MIN_CRAWL_YEAR = int(os.getenv("MIN_CRAWL_YEAR", "2021"))
+_TITLE_YEAR_RE = re.compile(r"[\[(]\s*((?:19|20)\d{2})\s*[\])]")
+
+
+def extract_release_year(item_or_year: Any, title: Optional[str] = None) -> Optional[int]:
+    """Extract a 4-digit release year from a dict/item, year string/int, or title `(YYYY)`."""
+    raw_year = None
+    raw_title = title
+    if isinstance(item_or_year, dict):
+        raw_year = item_or_year.get("year")
+        if raw_title is None:
+            raw_title = item_or_year.get("title")
+    else:
+        raw_year = item_or_year
+
+    if raw_year is not None:
+        m = re.search(r"\b((?:19|20)\d{2})\b", str(raw_year))
+        if m:
+            return int(m.group(1))
+
+    if raw_title:
+        m = _TITLE_YEAR_RE.search(str(raw_title))
+        if m:
+            return int(m.group(1))
+
+    return None
+
+
+def is_allowed_crawl_year(
+    item_or_year: Any,
+    title: Optional[str] = None,
+    *,
+    min_year: Optional[int] = None,
+) -> bool:
+    """
+    Return True if a crawled movie or series is eligible for ingestion under the
+    post-2020 release year policy (`year >= MIN_CRAWL_YEAR`, default 2021).
+    Titles with no detectable release year remain allowed so untagged new releases
+    are not accidentally dropped.
+    """
+    cutoff = MIN_CRAWL_YEAR if min_year is None else int(min_year)
+    yr = extract_release_year(item_or_year, title=title)
+    if yr is None:
+        return True
+    return yr >= cutoff
 
 
 def _t(n) -> str: return n.get_text(" ", strip=True) if n else ""
