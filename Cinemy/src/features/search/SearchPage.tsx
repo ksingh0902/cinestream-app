@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Search, X, AlertTriangle } from 'lucide-react';
+import { Search, X, AlertTriangle, Flame } from 'lucide-react';
 import { MovieItem } from '../../types/catalogue';
-import { getMovies } from '../../api/catalogue';
+import { getMovies, getTrending } from '../../api/catalogue';
 import { useRouter } from '../../router';
 import { useDebounce } from '../../hooks/useDebounce';
 import { getPosterUrl, formatRating } from '../../utils/formatters';
@@ -20,15 +20,28 @@ export const SearchPage: React.FC = () => {
   const [query, setQuery] = useState<string>(initialQuery);
   const [filterType, setFilterType] = useState<'all' | 'movies' | 'series'>('all');
   const [results, setResults] = useState<MovieItem[]>([]);
+  const [suggestions, setSuggestions] = useState<MovieItem[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const debouncedQuery = useDebounce(query, 300);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Focus search input on mount
+  // Focus search input on mount & load Trending suggestions for the empty-query starter view
   useEffect(() => {
     inputRef.current?.focus();
+    let mounted = true;
+    getTrending({ limit: 12 })
+      .then((res) => {
+        if (!mounted) return;
+        setSuggestions(res.items || []);
+      })
+      .catch(() => {
+        // Non-fatal: starter genres remain available
+      });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   // Fetch full catalogue results on debounced query
@@ -95,12 +108,18 @@ export const SearchPage: React.FC = () => {
     'Sci-Fi',
   ];
 
+  const filteredSuggestions = useMemo(() => {
+    if (filterType === 'movies') return suggestions.filter((item) => !item.is_series);
+    if (filterType === 'series') return suggestions.filter((item) => Boolean(item.is_series));
+    return suggestions;
+  }, [suggestions, filterType]);
+
   return (
     <div className="search-page-container">
       {/* Search Input Bar */}
       <div className="search-page-bar-wrap">
         <div className="search-input-box-large">
-          <Search size={20} strokeWidth={1.5} />
+          <Search size={19} strokeWidth={1.7} className="search-icon-large" />
           <input
             ref={inputRef}
             type="search"
@@ -161,21 +180,85 @@ export const SearchPage: React.FC = () => {
           <p className="error-text"><AlertTriangle size={16} strokeWidth={1.5} style={{ verticalAlign: "middle", marginRight: 6 }} /> {error}</p>
         </div>
       ) : query.trim().length === 0 ? (
-        /* Empty Query: Suggest popular tags */
-        <div className="search-starter-box">
-          <h3 className="starter-title">Explore by Popular Genres</h3>
-          <div className="popular-tags-grid">
-            {popularTags.map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                className="popular-tag-btn"
-                onClick={() => setQuery(tag)}
-              >
-                {tag}
-              </button>
-            ))}
+        /* Empty Query: Popular genres + Trending suggestions */
+        <div className="search-starter-wrap">
+          <div className="search-starter-box">
+            <h3 className="starter-title">Explore by Popular Genres</h3>
+            <div className="popular-tags-grid">
+              {popularTags.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  className="popular-tag-btn"
+                  onClick={() => setQuery(tag)}
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
           </div>
+
+          {filteredSuggestions.length > 0 && (
+            <div className="search-suggestions-section">
+              <div className="search-suggestions-header">
+                <h3 className="starter-title" style={{ margin: 0 }}>
+                  <Flame size={17} strokeWidth={1.8} style={{ color: 'var(--accent)' }} />
+                  Suggested for You
+                </h3>
+                <span className="search-suggestions-subtitle">Trending now</span>
+              </div>
+              <div className="search-results-grid">
+                {filteredSuggestions.map((item) => {
+                  const ratingBadge = formatRating(item.rating, item.imdb);
+                  const isSeries = Boolean(item.is_series);
+                  return (
+                    <div
+                      key={item.id}
+                      className="content-card"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleCardClick(item)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleCardClick(item);
+                        }
+                      }}
+                      aria-label={`${item.title} (${item.year || 'Unknown'}), ${isSeries ? 'Series' : 'Movie'}`}
+                    >
+                      <div className="card-poster-wrap">
+                        <img
+                          className="card-poster-img"
+                          src={getPosterUrl(item.poster || item.poster_url, item.title, item.year)}
+                          alt={item.title}
+                          loading="lazy"
+                        />
+                        <div className="card-badge-top-left">
+                          <span className={`badge-tag ${isSeries ? 'series' : 'movie'}`}>
+                            {isSeries ? 'Series' : 'Movie'}
+                          </span>
+                        </div>
+                        {ratingBadge && (
+                          <div className="card-badge-top-right">
+                            <span className="badge-tag rating">{ratingBadge}</span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="card-body">
+                        <h4 className="card-title" title={item.title}>
+                          {item.title}
+                        </h4>
+                        <div className="card-footer">
+                          <span>{item.year || '—'}</span>
+                          {item.quality && <span>{item.quality}</span>}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       ) : results.length === 0 ? (
         /* No Results Found */

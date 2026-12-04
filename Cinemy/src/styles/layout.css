@@ -649,16 +649,16 @@
 
 @keyframes glassBubbleBounce {
   0% {
-    transform: translateY(0) scale(0.82);
+    transform: translateY(0) scale(0.84);
   }
   52% {
-    transform: translateY(-33px) scale(1.1);
+    transform: translateY(-21px) scale(1.08);
   }
   76% {
-    transform: translateY(-25px) scale(0.96);
+    transform: translateY(-15px) scale(0.97);
   }
   100% {
-    transform: translateY(-28px) scale(1);
+    transform: translateY(-17px) scale(1);
   }
 }
 
@@ -788,24 +788,24 @@
 
   .mobile-nav-item.active .mobile-nav-icon-wrap {
     position: absolute;
-    top: 4px;
-    width: 44px;
-    height: 44px;
+    top: 2px;
+    width: 40px;
+    height: 40px;
     background: radial-gradient(
       circle at 30% 25%,
       rgba(255, 255, 255, 0.28) 0%,
       rgba(255, 90, 78, 0.24) 55%,
-      rgba(18, 23, 34, 0.82) 100%
+      rgba(18, 23, 34, 0.84) 100%
     );
     backdrop-filter: blur(18px) saturate(180%);
     -webkit-backdrop-filter: blur(18px) saturate(180%);
-    border-color: rgba(244, 241, 234, 0.44);
+    border-color: rgba(244, 241, 234, 0.42);
     box-shadow:
-      0 8px 22px rgba(255, 90, 78, 0.36),
-      0 4px 14px rgba(0, 0, 0, 0.5),
-      inset 0 1px 1px rgba(255, 255, 255, 0.48);
-    transform: translateY(-28px) scale(1);
-    animation: glassBubbleBounce 0.48s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+      0 6px 18px rgba(255, 90, 78, 0.34),
+      0 4px 12px rgba(0, 0, 0, 0.48),
+      inset 0 1px 1px rgba(255, 255, 255, 0.46);
+    transform: translateY(-17px) scale(1);
+    animation: glassBubbleBounce 0.44s cubic-bezier(0.34, 1.56, 0.64, 1) both;
   }
 
   .mobile-nav-item.active .mobile-nav-icon {
