@@ -1708,7 +1708,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
   // Close player handler (Vanilla L5308-5396)
   const handleClose = useCallback(
-    (fromPopState: boolean = false) => {
+    (_fromPopState: boolean = false) => {
       setStatusNotice(null);
       setShowRetryBtn(false);
       setNextEpPopup(null);
@@ -1716,16 +1716,17 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       pausedByBackRef.current = false;
       teardownActiveMedia();
 
-      // Remove our sentinel history entry cleanly so the next Back press on the Movie/Discovery page goes to Home
+      // NEVER call window.history.back() here — on Smart TV browsers a programmatic
+      // history.back() can double-pop with native Back and exit/close the entire website!
+      // Instead, simply clear our sentinel marker in place via replaceState.
       if (hasPlayerHistoryEntryRef.current) {
         hasPlayerHistoryEntryRef.current = false;
-        if (!fromPopState && typeof window !== 'undefined' && window.history) {
-          (window as any).__cinemyIgnoreNextPopstate = true;
+        if (typeof window !== 'undefined' && window.history && window.history.state?.__cinemyPlayer) {
           try {
-            window.history.back();
-          } catch {
-            (window as any).__cinemyIgnoreNextPopstate = false;
-          }
+            const nextState = { ...window.history.state };
+            delete nextState.__cinemyPlayer;
+            window.history.replaceState(nextState, '', window.location.href);
+          } catch {}
         }
       }
 

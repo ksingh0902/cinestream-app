@@ -223,6 +223,7 @@ describe('PlayerModal TV Home & Background Teardown', () => {
       isPaused = true;
     });
     const loadSpy = vi.spyOn(video, 'load').mockImplementation(() => {});
+    const historyBackSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
 
     // 1st Back press on TV remote while playing -> MUST pause and NOT close player
     act(() => {
@@ -235,13 +236,14 @@ describe('PlayerModal TV Home & Background Teardown', () => {
     // Advance past 320ms duplicate-event debounce window
     vi.advanceTimersByTime(400);
 
-    // 2nd Back press while paused -> MUST close player back to Movie Detail / Discovery page
+    // 2nd Back press while paused -> MUST close player back to Movie Detail / Discovery page WITHOUT calling window.history.back()
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Back', bubbles: true }));
     });
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(loadSpy).toHaveBeenCalled();
+    expect(historyBackSpy).not.toHaveBeenCalled();
     vi.useRealTimers();
   });
 

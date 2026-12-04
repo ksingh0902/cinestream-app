@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 
 export interface RouteMatch {
   matches: boolean;
@@ -56,6 +56,13 @@ export const RouterProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return '';
   });
 
+  // Track in-app navigation stack so Back on TV/mobile NEVER exits the website
+  const historyStackRef = useRef<string[]>(
+    typeof window !== 'undefined'
+      ? [`${window.location.pathname || '/'}${window.location.search || ''}`]
+      : ['/']
+  );
+
   // Disable browser automatic mid-page scroll restoration and always scroll to top on Back/Forward
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -88,8 +95,16 @@ export const RouterProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       if (document.body.classList.contains('watch-page')) {
         return;
       }
-      setPath(window.location.pathname || '/');
-      setSearch(window.location.search || '');
+      const nextPath = window.location.pathname || '/';
+      const nextSearch = window.location.search || '';
+      const nextFull = `${nextPath}${nextSearch}`;
+      if (historyStackRef.current.length > 1) {
+        historyStackRef.current.pop();
+      } else {
+        historyStackRef.current = [nextFull];
+      }
+      setPath(nextPath);
+      setSearch(nextSearch);
       scrollToTop();
     };
 
@@ -107,8 +122,17 @@ export const RouterProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
       if (options.replace) {
         window.history.replaceState({}, '', fullUrl);
+        if (historyStackRef.current.length > 0) {
+          historyStackRef.current[historyStackRef.current.length - 1] = fullUrl;
+        } else {
+          historyStackRef.current = [fullUrl];
+        }
       } else {
         window.history.pushState({}, '', fullUrl);
+        const top = historyStackRef.current[historyStackRef.current.length - 1];
+        if (top !== fullUrl) {
+          historyStackRef.current.push(fullUrl);
+        }
       }
 
       setPath(normalizedPath);
@@ -122,8 +146,29 @@ export const RouterProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   );
 
   const back = useCallback(() => {
-    if (typeof window !== 'undefined') {
-      window.history.back();
+    if (typeof window === 'undefined') return;
+
+    // Safe in-app back navigation: never call window.history.back() when at root or
+    // when it could close the TV browser tab.
+    if (historyStackRef.current.length > 1) {
+      historyStackRef.current.pop();
+      const prevUrl = historyStackRef.current[historyStackRef.current.length - 1] || '/';
+      const [prevPath, prevSearch = ''] = prevUrl.split('?');
+      window.history.replaceState({}, '', prevUrl);
+      setPath(prevPath.startsWith('/') ? prevPath : `/${prevPath}`);
+      setSearch(prevSearch ? `?${prevSearch}` : '');
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      return;
+    }
+
+    // If not already on Home, return to Home instead of exiting the site
+    const currentPath = window.location.pathname || '/';
+    if (currentPath !== '/') {
+      historyStackRef.current = ['/'];
+      window.history.replaceState({}, '', '/');
+      setPath('/');
+      setSearch('');
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
     }
   }, []);
 
