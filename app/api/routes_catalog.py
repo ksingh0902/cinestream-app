@@ -743,9 +743,20 @@ ADULT_EXCLUSION_SQL = (
     "AND title NOT LIKE '%Honeymoon Couples%' "
     "AND title NOT LIKE '%Tempt Original%' "
     "AND title NOT LIKE '%(Tempt%' "
+    "AND title NOT LIKE '%Hulchul Original%' "
+    "AND title NOT LIKE '%Hulchul App%' "
+    "AND title NOT LIKE '%Hulchul Exclusive%' "
+    "AND title NOT LIKE '%(Hulchul%' "
+    "AND title NOT LIKE '%Huilchul%' "
+    "AND title NOT LIKE '%Lookentertainment%' "
+    "AND title NOT LIKE '%Lokentertainment%' "
+    "AND title NOT LIKE '%Look Entertainment%' "
+    "AND title NOT LIKE '%Lok Entertainment%' "
     "AND (synopsis NOT LIKE '%WOOW Original%' OR synopsis IS NULL) "
     "AND (synopsis NOT LIKE '%WOOW%' OR synopsis IS NULL) "
-    "AND (synopsis NOT LIKE '%Tempt Original%' OR synopsis IS NULL)"
+    "AND (synopsis NOT LIKE '%Tempt Original%' OR synopsis IS NULL) "
+    "AND (synopsis NOT LIKE '%Hulchul Original%' OR synopsis IS NULL) "
+    "AND (synopsis NOT LIKE '%Lookentertainment%' OR synopsis IS NULL)"
 )
 
 COMMON_SYNONYMS = {

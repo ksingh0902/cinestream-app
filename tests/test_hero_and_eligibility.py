@@ -118,6 +118,50 @@ class TestContentEligibilityAndSoftDiversity(unittest.TestCase):
         for row in good_cases:
             self.assertTrue(is_discovery_eligible(row), f"Mainstream title wrongly excluded: {row['title']}")
 
+    def test_01b_hulchul_originals_and_lookentertainment_excluded_while_bollywood_hulchul_allowed(self):
+        from scraper.extract import is_erotic_content
+
+        blocked = [
+            {
+                "id": 901,
+                "title": "Mukhiyaa (2023) Season 1 Episode 7 (Hulchul Originals)",
+                "genres": '["TV Shows"]',
+                "poster": "https://ex.com/p/901.jpg",
+                "url": "https://ex.com/901",
+                "source": "yomovies",
+            },
+            {
+                "id": 902,
+                "title": "Kaam Sukh (2025) Season 1 Episode 8 (Lookentertainment Exclusive)",
+                "genres": '["TV Shows"]',
+                "poster": "https://ex.com/p/902.jpg",
+                "url": "https://ex.com/902",
+                "source": "yomovies",
+            },
+            {
+                "id": 903,
+                "title": "Khel (2023) Season 1 Episode 8 Hulchul Originals",
+                "genres": '["Uncategorized"]',
+                "poster": "https://ex.com/p/903.jpg",
+                "url": "https://ex.com/903",
+                "source": "yomovies",
+            },
+        ]
+        for row in blocked:
+            self.assertTrue(is_erotic_content(row), f"Crawler failed to reject {row['title']}")
+            self.assertFalse(is_discovery_eligible(row), f"Discovery failed to reject {row['title']}")
+
+        bollywood_hulchul = {
+            "id": 904,
+            "title": "Hulchul (2004)",
+            "genres": '["Action", "Bollywood", "Comedy", "Drama", "Family", "Romance"]',
+            "poster": "https://ex.com/p/904.jpg",
+            "url": "https://ex.com/hulchul-2004",
+            "source": "yomovies",
+        }
+        self.assertFalse(is_erotic_content(bollywood_hulchul))
+        self.assertTrue(is_discovery_eligible(bollywood_hulchul))
+
     def test_02_evergreen_soft_diversity_caps_streaks_while_keeping_score_primary(self):
         # Case A: Strong movies and series within 8-pt score gap -> max 2 consecutive same type
         balanced_pool = [

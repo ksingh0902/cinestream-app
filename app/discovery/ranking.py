@@ -209,6 +209,7 @@ _ADULT_PLATFORM_RE = re.compile(
     r"hootzy|bambooflix|eightshots|eight\s+shots|bananaprime|banana\s+prime|"
     r"chikooflix|cinemadosti|cliffmovies|flixsksmovies|piliflix|kooku|"
     r"atrangii|hotshots|voovi|rabbitmovies|hunters\s+originals|woow\s+originals|"
+    r"hulchul\s+(?:originals?|app|exclusive)|huilchul|look\s*entertainment|lok\s*entertainment|"
     r"i-entertainment"
     r")\b",
     re.IGNORECASE,

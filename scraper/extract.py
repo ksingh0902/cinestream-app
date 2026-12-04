@@ -32,6 +32,7 @@ EROTIC_REGEX = re.compile(
     r"rabbit(?:[\s_-]*movies?|[\s_-]*originals?)?|mirchiapp|9redmovies|showtym(?:[\s_-]*originals?)?|chillx(?:[\s_-]*originals?)?|raangoli(?:[\s_-]*originals?)?|kangan(?:[\s_-]*originals?)?|bull(?:[\s_-]*originals?)?|ratri(?:[\s_-]*originals?)?|kaama|waah(?:[\s_-]*originals?)?|voovi|"
     r"redprime|red\s+prime|feelit|yessma|jalva|huntcinema|mastiplay|bulbulplay|kaddu|"
     r"desiprime|atrangii|jugnutv|tempt(?:\s+originals?|\s+app)?|honeymoon\s+couples|"
+    r"hulchul(?:\s+originals?|\s+app|\s+exclusive)|huilchul|look\s*entertainment|lok\s*entertainment|"
     r"hot\s+series|hot\s+web\s*series|softcore|adult\s+series|adult\s+web\s*series|"
     r"erotic\s+movies?|erotic\s+web\s*series|"
     r"hotx\s+originals?\s+uncut|\(uncut\)|\[uncut\]"
