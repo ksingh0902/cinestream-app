@@ -34,12 +34,14 @@ def render_login_page(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Login - CineMyMovies</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="shortcut icon" href="/favicon.ico?v=2">
 <style>
 :root {{
-  --bg: #0e0f13;
+  --bg: #090c12;
   --card: #181a20;
   --card-hover: #222630;
-  --accent: #ff7b39;
+  --accent: #ff5a4e;
   --accent-glow: rgba(255,123,57,0.25);
   --txt: #ececed;
   --dim: #9aa0aa;
@@ -266,12 +268,14 @@ def render_admin_page(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Admin Console - CineMyMovies</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="shortcut icon" href="/favicon.ico?v=2">
 <style>
 :root {{
-  --bg: #0e0f13;
+  --bg: #090c12;
   --card: #181a20;
   --card-hover: #222630;
-  --accent: #ff7b39;
+  --accent: #ff5a4e;
   --accent-glow: rgba(255,123,57,0.25);
   --txt: #ececed;
   --dim: #9aa0aa;
@@ -604,12 +608,14 @@ def render_setup_page(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Initial Setup - CineMyMovies</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="shortcut icon" href="/favicon.ico?v=2">
 <style>
 :root {{
-  --bg: #0e0f13;
+  --bg: #090c12;
   --card: #181a20;
   --card-hover: #222630;
-  --accent: #ff7b39;
+  --accent: #ff5a4e;
   --accent-glow: rgba(255,123,57,0.25);
   --txt: #ececed;
   --dim: #9aa0aa;
@@ -825,9 +831,9 @@ def render_storage_error_page(error_detail: Optional[str] = None) -> str:
 <title>Service Temporarily Unavailable - CineMyMovies</title>
 <style>
 :root {{
-  --bg: #0e0f13;
+  --bg: #090c12;
   --card: #181a20;
-  --accent: #ff7b39;
+  --accent: #ff5a4e;
   --txt: #ececed;
   --dim: #9aa0aa;
   --border: #262932;
