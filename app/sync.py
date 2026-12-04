@@ -1098,6 +1098,12 @@ def run_full_sync(*, notifier: Any = None) -> Dict[str, Any]:
     except Exception as exc:
         print(f"[SYNC] Note: ntfy notification skipped due to error: {type(exc).__name__}", flush=True)
 
+    try:
+        from app.discovery import invalidate_discovery_cache
+        invalidate_discovery_cache()
+    except Exception:
+        pass
+
     return summary
 
 

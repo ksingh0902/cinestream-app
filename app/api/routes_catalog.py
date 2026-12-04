@@ -1055,6 +1055,16 @@ DEFAULT_HOMEPAGE_PREFERENCES = {
 }
 
 
+_recently_added_cache: dict[tuple, tuple[float, dict]] = {}
+_recently_added_cache_lock = threading.Lock()
+RECENTLY_ADDED_CACHE_TTL = float(os.getenv("RECENTLY_ADDED_CACHE_TTL", "120"))
+
+
+def invalidate_recently_added_cache() -> None:
+    with _recently_added_cache_lock:
+        _recently_added_cache.clear()
+
+
 @router.get("/api/catalog/recently-added")
 def recently_added(
     limit: int = 24,
@@ -1066,9 +1076,18 @@ def recently_added(
     Discovery row: Titles first discovered within the configured time window (default 3 months).
     When latest_crawl=True, restricts to the most recent crawler run (24h around latest timestamp).
     Sorted newest first using original first_added_at, de-duplicated by title.
+    Cached in-memory (120s TTL, invalidated on crawler sync) with zero blocking external API calls.
     """
     limit = min(100, max(1, int(limit)))
     window = max(1, min(24, int(window_months)))
+    db_key = os.getenv("DB_PATH") or ""
+    cache_key = (db_key, limit, window, series, bool(latest_crawl))
+    now_mono = time.monotonic()
+    with _recently_added_cache_lock:
+        cached = _recently_added_cache.get(cache_key)
+        if cached and (now_mono - cached[0] < RECENTLY_ADDED_CACHE_TTL):
+            return cached[1]
+
     window_cutoff_ts = int(time.time()) - (window * 30 * 86400)
     cutoff_ts = window_cutoff_ts
 
@@ -1132,35 +1151,17 @@ def recently_added(
     prioritized = _apply_recently_added_source_priority(candidates)
     formatted = prioritized[:limit]
 
-    # Pre-attach crisp 16:9 TMDb w1280 backdrops on the top 6 hero spotlight items (parallel, 24h cached)
-    hero_slice = formatted[:6]
-    if hero_slice:
-        from concurrent.futures import ThreadPoolExecutor
-
-        def _attach_backdrop(item: dict) -> None:
-            if item.get("backdrop_url") or item.get("backdrop"):
-                return
-            try:
-                res = resolve_backdrop(
-                    title=str(item.get("title") or ""),
-                    year=str(item.get("year") or "") or None,
-                    is_series=1 if item.get("is_series") else 0,
-                    tmdb_id=str(item.get("tmdb_id") or "") or None,
-                )
-                bd = res.get("backdrop_url") if isinstance(res, dict) else None
-                if bd:
-                    item["backdrop_url"] = bd
-            except Exception:
-                pass
-
-        with ThreadPoolExecutor(max_workers=min(6, len(hero_slice))) as pool:
-            list(pool.map(_attach_backdrop, hero_slice))
-
-    return {
+    result = {
         "total": len(formatted),
         "items": formatted,
         "window_months": window,
     }
+    with _recently_added_cache_lock:
+        if len(_recently_added_cache) >= 32:
+            oldest = min(_recently_added_cache, key=lambda k: _recently_added_cache[k][0])
+            _recently_added_cache.pop(oldest, None)
+        _recently_added_cache[cache_key] = (time.monotonic(), result)
+    return result
 
 
 @router.get("/api/catalog/recently-upgraded")

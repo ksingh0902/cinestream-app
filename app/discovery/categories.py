@@ -365,18 +365,24 @@ def _build_ranked_category_pool(
     )
     diversified = _apply_soft_type_diversity(ordered)
 
-    formatted_pool: list[dict[str, Any]] = []
-    for e in diversified:
-        item = rc._format_row(e["row"])
-        item["_discovery_score"] = e["score"]
-        if e["subcategory"]:
-            item["animation_subcategory"] = e["subcategory"]
-        formatted_pool.append(item)
-
+    # Store lightweight unformatted entries in the snapshot cache so we NEVER call
+    # `_format_row()` on thousands of records when a page only needs 30 items.
     if now_ts is None:
-        _category_snapshot_cache.set(cache_key, formatted_pool)
+        _category_snapshot_cache.set(cache_key, diversified)
 
-    return formatted_pool
+    return diversified
+
+
+def _format_category_entry(entry: dict[str, Any], rc: Any) -> dict[str, Any]:
+    """Lazily format a single selected page entry and memoize on the cached entry."""
+    cached_fmt = entry.get("formatted")
+    if cached_fmt is not None:
+        return cached_fmt
+    item = rc._format_row(entry["row"])
+    if entry.get("subcategory"):
+        item["animation_subcategory"] = entry["subcategory"]
+    entry["formatted"] = item
+    return item
 
 
 def _paginate_category_pool(
@@ -399,37 +405,35 @@ def _paginate_category_pool(
     filtered = pool
     if series in (0, 1):
         want_series = bool(series == 1)
-        filtered = [it for it in filtered if bool(it.get("is_series")) == want_series]
+        filtered = [e for e in filtered if bool(e["row"].get("is_series")) == want_series]
 
     if category == "animation" and subcategory:
         sub = subcategory.strip().lower()
         if sub in ("anime", "western", "indian", "other"):
-            filtered = [it for it in filtered if it.get("animation_subcategory") == sub]
+            filtered = [e for e in filtered if e.get("subcategory") == sub]
 
     sort_key = (sort or "featured").strip().lower()
     if sort_key in ("newest_added", "first_added", "recent"):
         filtered = sorted(
             filtered,
-            key=lambda it: (-(int(it.get("first_added_at") or 0)), -(int(it.get("id") or 0))),
+            key=lambda e: (-(int(e["row"].get("first_added_at") or 0)), -(int(e["row"].get("id") or 0))),
         )
     elif sort_key in ("rating", "imdb"):
         filtered = sorted(
             filtered,
-            key=lambda it: (-parse_rating(it), -(int(it.get("id") or 0))),
+            key=lambda e: (-parse_rating(e["row"]), -(int(e["row"].get("id") or 0))),
         )
     elif sort_key == "year":
         filtered = sorted(
             filtered,
-            key=lambda it: (-parse_year(it), -parse_rating(it), -(int(it.get("id") or 0))),
+            key=lambda e: (-parse_year(e["row"]), -parse_rating(e["row"]), -(int(e["row"].get("id") or 0))),
         )
 
     total = len(filtered)
     start = (page - 1) * limit
     end = start + limit
-    page_items = [
-        {k: v for k, v in it.items() if k != "_discovery_score"}
-        for it in filtered[start:end]
-    ]
+    rc = _rc()
+    page_items = [_format_category_entry(e, rc) for e in filtered[start:end]]
 
     return {
         "total": total,

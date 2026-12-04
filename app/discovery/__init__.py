@@ -22,6 +22,11 @@ def invalidate_discovery_cache() -> None:
     invalidate_recommendations_cache()
     invalidate_hero_cache()
     invalidate_category_cache()
+    try:
+        from ..api.routes_catalog import invalidate_recently_added_cache
+        invalidate_recently_added_cache()
+    except Exception:
+        pass
 
 
 __all__ = [

@@ -5,6 +5,8 @@ import base64
 import hashlib
 import json
 import re
+import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -64,12 +66,52 @@ async def _periodic_sync_loop():
         interval_hours = float(os.getenv("SYNC_INTERVAL_HOURS", "12"))
         await asyncio.sleep(max(1.0, interval_hours) * 3600)
 
+def _warm_homepage_caches_background() -> None:
+    """
+    Precompute homepage discovery snapshots in a daemon thread after server boot
+    so the app becomes healthy immediately while eliminating cold-load latency
+    for the first visitor.
+    """
+    import time as _t
+    t0 = _t.perf_counter()
+    try:
+        from app.api.routes_catalog import recently_added, catalog_years
+        from app.discovery import (
+            get_animation_titles,
+            get_evergreen_titles,
+            get_hero_titles,
+            get_korean_titles,
+            get_trending_titles,
+        )
+
+        get_trending_titles(limit=50)
+        get_evergreen_titles(limit=50)
+        get_hero_titles(limit=7, attach_backdrops=True)
+        recently_added(limit=18, window_months=3, latest_crawl=True)
+        get_korean_titles(limit=30, page=1)
+        get_animation_titles(limit=30, page=1)
+        catalog_years()
+        elapsed_ms = (_t.perf_counter() - t0) * 1000.0
+        print(f"[startup-warmup] Homepage discovery caches warmed in {elapsed_ms:.0f}ms", flush=True)
+    except Exception as exc:
+        print(f"[startup-warmup] Non-fatal warmup error: {exc}", flush=True)
+
+
 @app.on_event("startup")
 async def startup_sync_scheduler():
     init_auth_db()
     init_tv_db()
-    # Fast startup: do not block boot or burn CPU with heavy multi-view prewarming.
-    # Cache warming is handled lazily on-demand per user request.
+    # Non-blocking background cache warmup (skipped during unit tests or when explicitly disabled)
+    if (
+        os.getenv("CINEMY_DISABLE_STARTUP_WARMUP", "0") != "1"
+        and "unittest" not in sys.modules
+        and "pytest" not in sys.modules
+    ):
+        threading.Thread(
+            target=_warm_homepage_caches_background,
+            name="homepage-cache-warmer",
+            daemon=True,
+        ).start()
     global _sync_task
     # Production web workers must strictly serve traffic. Background scraping is decoupled.
     if os.getenv("ENABLE_AUTO_SYNC", "0") == "1" and os.getenv("DISABLE_AUTO_SYNC", "0") != "1":

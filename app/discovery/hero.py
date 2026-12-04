@@ -15,6 +15,7 @@ Key properties:
 """
 from __future__ import annotations
 
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -438,6 +439,21 @@ def _attach_hero_backdrops(items: list[dict[str, Any]]) -> None:
         list(pool.map(_resolve_one, items))
 
 
+def _warm_hero_backdrops_async(items: list[dict[str, Any]]) -> None:
+    """
+    Non-blocking background TMDb w1280 backdrop enrichment for Hero items.
+    The Hero HTTP response returns immediately with local posters/metadata;
+    this daemon thread resolves and attaches `backdrop_url` in place for subsequent hits.
+    """
+    if not items:
+        return
+
+    def _worker() -> None:
+        _attach_hero_backdrops(items)
+
+    threading.Thread(target=_worker, name="hero-backdrop-warmer", daemon=True).start()
+
+
 def get_hero_titles(
     limit: int = DEFAULT_HERO_LIMIT,
     *,
@@ -617,7 +633,8 @@ def get_hero_titles(
         formatted_items.append(item)
 
     if attach_backdrops and formatted_items:
-        _attach_hero_backdrops(formatted_items)
+        # Never block HTTP response on external TMDb requests — enrich asynchronously in background
+        _warm_hero_backdrops_async(formatted_items)
 
     full_result = {
         "items": formatted_items,
