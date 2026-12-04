@@ -263,13 +263,18 @@ export const TvRemoteProvider: React.FC<{ children: ReactNode }> = ({ children }
             };
             if (cmdPayload.command === 'LOAD_MEDIA' && cmdPayload.media) {
               mediaLaunchHandlerRef.current?.(cmdPayload.media);
+            } else if (cmdPayload.command === 'HOME') {
+              // Synchronously tear down active player media before navigating to Home
+              if (playerHandlerRef.current) {
+                playerHandlerRef.current(cmdPayload);
+              }
+              navHandlerRef.current?.(cmdPayload);
             } else if (
               cmdPayload.command === 'NAVIGATE_UP' ||
               cmdPayload.command === 'NAVIGATE_DOWN' ||
               cmdPayload.command === 'NAVIGATE_LEFT' ||
               cmdPayload.command === 'NAVIGATE_RIGHT' ||
-              cmdPayload.command === 'SELECT' ||
-              cmdPayload.command === 'HOME'
+              cmdPayload.command === 'SELECT'
             ) {
               navHandlerRef.current?.(cmdPayload);
             } else if (cmdPayload.command === 'BACK') {

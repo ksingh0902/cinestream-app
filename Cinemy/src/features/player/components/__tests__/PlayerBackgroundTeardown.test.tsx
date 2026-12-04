@@ -1,0 +1,198 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, act, waitFor } from '@testing-library/react';
+import { PlayerModal } from '../PlayerModal';
+import type { PlaybackTarget } from '../../types';
+
+const mockRegisterPlayerCommandHandler = vi.fn();
+const mockPublishTvPlaybackState = vi.fn();
+const mockResolveStream = vi.fn();
+
+vi.mock('../../../../context/AuthContext', () => ({
+  useAuth: () => ({
+    username: 'tester',
+    role: 'viewer',
+    authenticated: true,
+  }),
+}));
+
+vi.mock('../../../tv-remote', () => ({
+  useTvRemote: () => ({
+    registerPlayerCommandHandler: mockRegisterPlayerCommandHandler,
+    publishTvPlaybackState: mockPublishTvPlaybackState,
+  }),
+}));
+
+vi.mock('../../services/playerService', () => ({
+  resolveStream: (...args: any[]) => mockResolveStream(...args),
+  getSubtitleUrl: (id: number) => `/api/subtitles/${id}`,
+  isPermittedIframeOrigin: () => true,
+  cleanTitle: (t: string) => t,
+  buildContentId: (t: { id: number }) => `movie_${t.id}`,
+  getSeriesSeasons: vi.fn().mockResolvedValue(null),
+  getNextEpisodeInfo: vi.fn().mockResolvedValue(null),
+}));
+
+vi.mock('../../hooks/useHlsPlayer', () => ({
+  useHlsPlayer: () => ({ hlsInstance: null }),
+}));
+
+const SAMPLE_TARGET: PlaybackTarget = {
+  id: 4242,
+  title: 'Test Cinema Movie',
+  year: '2026',
+  poster: '/poster.jpg',
+  isSeries: false,
+  source: 'yomovies',
+};
+
+describe('PlayerModal TV Home & Background Teardown', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('pauses and unloads <video> when closed externally (e.g., HOME navigation)', async () => {
+    mockResolveStream.mockResolvedValue({
+      type: 'hls',
+      url: 'https://stream.example.com/master.m3u8',
+      servers: [{ label: 'Server 1', kind: 'hls', url: 'https://stream.example.com/master.m3u8' }],
+    });
+
+    const onClose = vi.fn();
+    const { container, rerender } = render(
+      <PlayerModal isOpen={true} target={SAMPLE_TARGET} onClose={onClose} />
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('video')).toBeTruthy();
+    });
+
+    const video = container.querySelector('video') as HTMLVideoElement;
+    video.setAttribute('src', 'https://stream.example.com/master.m3u8');
+    const pauseSpy = vi.spyOn(video, 'pause').mockImplementation(() => {});
+    const loadSpy = vi.spyOn(video, 'load').mockImplementation(() => {});
+    const removeAttrSpy = vi.spyOn(video, 'removeAttribute');
+
+    // Simulate App setting playerTarget = null on HOME click / remote HOME
+    rerender(<PlayerModal isOpen={false} target={null} onClose={onClose} />);
+
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(removeAttrSpy).toHaveBeenCalledWith('src');
+    expect(loadSpy).toHaveBeenCalled();
+  });
+
+  it('invokes full close teardown when receiving TV remote HOME command', async () => {
+    mockResolveStream.mockResolvedValue({
+      type: 'hls',
+      url: 'https://stream.example.com/master.m3u8',
+      servers: [{ label: 'Server 1', kind: 'hls', url: 'https://stream.example.com/master.m3u8' }],
+    });
+
+    const onClose = vi.fn();
+    const { container } = render(
+      <PlayerModal isOpen={true} target={SAMPLE_TARGET} onClose={onClose} />
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('video')).toBeTruthy();
+    });
+
+    const video = container.querySelector('video') as HTMLVideoElement;
+    const pauseSpy = vi.spyOn(video, 'pause').mockImplementation(() => {});
+    const loadSpy = vi.spyOn(video, 'load').mockImplementation(() => {});
+
+    // Grab the latest registered TV remote command handler
+    const handlerCalls = mockRegisterPlayerCommandHandler.mock.calls.filter((c) => typeof c[0] === 'function');
+    const handler = handlerCalls[handlerCalls.length - 1][0];
+
+    act(() => {
+      handler({ command: 'HOME' });
+    });
+
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(loadSpy).toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('pauses native <video> on visibilitychange -> hidden and tears down on pagehide (TV physical Home button)', async () => {
+    mockResolveStream.mockResolvedValue({
+      type: 'hls',
+      url: 'https://stream.example.com/master.m3u8',
+      servers: [{ label: 'Server 1', kind: 'hls', url: 'https://stream.example.com/master.m3u8' }],
+    });
+
+    const { container } = render(
+      <PlayerModal isOpen={true} target={SAMPLE_TARGET} onClose={vi.fn()} />
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('video')).toBeTruthy();
+    });
+
+    const video = container.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    const pauseSpy = vi.spyOn(video, 'pause').mockImplementation(() => {});
+    const loadSpy = vi.spyOn(video, 'load').mockImplementation(() => {});
+    const removeAttrSpy = vi.spyOn(video, 'removeAttribute');
+
+    // Simulate TV pressing physical Home button -> tab becomes hidden
+    act(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+
+    // Simulate leaving the website completely -> pagehide
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+
+    expect(removeAttrSpy).toHaveBeenCalledWith('src');
+    expect(loadSpy).toHaveBeenCalled();
+  });
+
+  it('blanks cross-origin <iframe> on visibilitychange -> hidden and restores on visible', async () => {
+    mockResolveStream.mockResolvedValue({
+      type: 'iframe',
+      url: 'https://embed.example.com/e/abc123',
+      servers: [{ label: 'Server 1', kind: 'iframe', url: 'https://embed.example.com/e/abc123' }],
+    });
+
+    const { container } = render(
+      <PlayerModal isOpen={true} target={SAMPLE_TARGET} onClose={vi.fn()} />
+    );
+
+    await waitFor(() => {
+      const iframe = container.querySelector('iframe') as HTMLIFrameElement | null;
+      expect(iframe?.src).toContain('https://embed.example.com/e/abc123');
+    });
+
+    const iframe = container.querySelector('iframe') as HTMLIFrameElement;
+
+    // Hide page (TV Home button) -> iframe must be blanked so audio cannot keep playing
+    act(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(iframe.src).toBe('about:blank');
+
+    // Return to page -> iframe URL restored
+    act(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(iframe.src).toContain('https://embed.example.com/e/abc123');
+  });
+});

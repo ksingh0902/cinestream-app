@@ -126,11 +126,13 @@ export const AppContent: React.FC = () => {
   };
 
   const handleHomeClick = () => {
+    setPlayerTarget(null);
     setActiveCategory({ category: 'all', resetToken: Date.now() });
     navigate('/');
   };
 
   const handleSelectFromSearch = (id: number) => {
+    setPlayerTarget(null);
     navigate(`/movie/${id}`);
   };
 
@@ -161,6 +163,7 @@ export const AppContent: React.FC = () => {
     <AppLayout
       activeCategory={activeCategory}
       onSelectCategory={(selection) => {
+        setPlayerTarget(null);
         setActiveCategory(selection);
         if (selection.category === 'all' && !selection.genre) {
           if (path !== '/') {

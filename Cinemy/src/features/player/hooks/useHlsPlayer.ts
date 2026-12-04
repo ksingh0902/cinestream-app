@@ -208,6 +208,11 @@ export function useHlsPlayer({
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {}
     };
   }, [src, videoRef, autoPlay]);
 

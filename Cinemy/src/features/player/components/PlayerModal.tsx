@@ -137,6 +137,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [, setIsVideoPlaying] = useState<boolean>(false);
   const lastIframeSrcRef = useRef<string>('about:blank');
+  const hiddenIframeUrlRef = useRef<string | null>(null);
+  const lastMountedVideoRef = useRef<HTMLVideoElement | null>(null);
+  const lastMountedIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [isPageHidden, setIsPageHidden] = useState<boolean>(false);
+  const handleCloseRef = useRef<() => void>(() => {});
   const isPreservingEpisodeFsRef = useRef<boolean>(false);
   const episodeFsPreserveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fsActivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -981,7 +986,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           break;
         }
         case 'BACK':
-          onClose();
+        case 'HOME':
+          handleCloseRef.current();
           break;
       }
     });
@@ -1629,8 +1635,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     [handleSkip, isIframe, showHud]
   );
 
-  // Close player handler (Vanilla L5308-5396)
-  const handleClose = useCallback(() => {
+  // Unified media teardown (used by close, HOME navigation, pagehide, and unmount)
+  const teardownActiveMedia = useCallback(() => {
     clearWatchdog();
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     if (slowNoticeTimerRef.current) clearTimeout(slowNoticeTimerRef.current);
@@ -1638,13 +1644,15 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     if (episodeFsPreserveTimerRef.current) clearTimeout(episodeFsPreserveTimerRef.current);
     if (fsActivityTimerRef.current) clearTimeout(fsActivityTimerRef.current);
     if (iframeSeekRetryTimerRef.current) clearInterval(iframeSeekRetryTimerRef.current);
+    if (activeStreamAbortRef.current) {
+      activeStreamAbortRef.current.abort();
+      activeStreamAbortRef.current = null;
+    }
 
     isPreservingEpisodeFsRef.current = false;
     isNextEpTransitioningRef.current = false;
-    setStatusNotice(null);
-    setShowRetryBtn(false);
-    setNextEpPopup(null);
-    setResumeBannerRecord(null);
+    isActivelyPlayingRef.current = false;
+    hiddenIframeUrlRef.current = null;
     flushProgress();
 
     // Exit fullscreen if active
@@ -1664,19 +1672,130 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     }
     document.body.classList.remove('player-is-fullscreen');
 
-    // Reset media elements
-    if (iframeRef.current) {
-      iframeRef.current.style.display = 'none';
-      setIframeSrc('about:blank');
+    // Reset media elements so background audio/video can never continue playing on TV.
+    // Fallback to lastMounted*Ref because React detaches ref.current before useEffect cleanup runs.
+    const iframeEl = iframeRef.current || lastMountedIframeRef.current;
+    if (iframeEl) {
+      iframeEl.style.display = 'none';
+      lastIframeSrcRef.current = 'about:blank';
+      try {
+        iframeEl.src = 'about:blank';
+      } catch {}
     }
+    const videoEl = videoRef.current || lastMountedVideoRef.current;
+    if (videoEl) {
+      try {
+        videoEl.pause();
+        videoEl.removeAttribute('src');
+        videoEl.load();
+      } catch {}
+    }
+    lastMountedVideoRef.current = null;
+    lastMountedIframeRef.current = null;
+  }, [clearWatchdog, flushProgress]);
+
+  const teardownActiveMediaRef = useRef(teardownActiveMedia);
+  teardownActiveMediaRef.current = teardownActiveMedia;
+
+  // Close player handler (Vanilla L5308-5396)
+  const handleClose = useCallback(() => {
+    setStatusNotice(null);
+    setShowRetryBtn(false);
+    setNextEpPopup(null);
+    setResumeBannerRecord(null);
+    teardownActiveMedia();
+    onClose();
+  }, [teardownActiveMedia, onClose]);
+
+  handleCloseRef.current = handleClose;
+
+  // Keep references to the mounted DOM media elements so cleanup can stop them even after React nulls refs
+  useEffect(() => {
     if (videoRef.current) {
-      videoRef.current.pause();
-      videoRef.current.removeAttribute('src');
-      videoRef.current.load();
+      lastMountedVideoRef.current = videoRef.current;
+    }
+    if (iframeRef.current) {
+      lastMountedIframeRef.current = iframeRef.current;
+    }
+  }, [isOpen, Boolean(currentTarget), isIframe, isNativeVideo]);
+
+  // Guarantee playback stops immediately when modal closes externally, page hides (TV Home button), or browser leaves site
+  useEffect(() => {
+    if (!isOpen) {
+      setIsPageHidden(false);
+      return;
     }
 
-    onClose();
-  }, [clearWatchdog, flushProgress, setIframeSrc, onClose]);
+    const sendIframePause = () => {
+      const pIframe = iframeRef.current || lastMountedIframeRef.current;
+      if (!pIframe || !pIframe.contentWindow) return;
+      const pauseMsgs = [
+        { player: true, action: 'pause' },
+        { action: 'pause' },
+        { type: 'pause' },
+        { event: 'command', func: 'pauseVideo', args: [] },
+      ];
+      for (const msg of pauseMsgs) {
+        try {
+          pIframe.contentWindow.postMessage(msg, '*');
+          pIframe.contentWindow.postMessage(JSON.stringify(msg), '*');
+        } catch {}
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden || document.visibilityState === 'hidden') {
+        setIsPageHidden(true);
+        flushProgressRef.current();
+        isActivelyPlayingRef.current = false;
+        const videoEl = videoRef.current || lastMountedVideoRef.current;
+        if (videoEl && !videoEl.paused) {
+          try {
+            videoEl.pause();
+          } catch {}
+        }
+        // Cross-origin iframes can ignore postMessage pause on Smart TVs; blank on hide and restore on return
+        const iframeEl = iframeRef.current || lastMountedIframeRef.current;
+        const activeSrc =
+          lastIframeSrcRef.current && lastIframeSrcRef.current !== 'about:blank'
+            ? lastIframeSrcRef.current
+            : iframeEl?.getAttribute('src') || '';
+        if (iframeEl && activeSrc && activeSrc !== 'about:blank') {
+          sendIframePause();
+          hiddenIframeUrlRef.current = activeSrc;
+          lastIframeSrcRef.current = 'about:blank';
+          try {
+            iframeEl.src = 'about:blank';
+          } catch {}
+        }
+      } else if (document.visibilityState === 'visible') {
+        setIsPageHidden(false);
+        const iframeEl = iframeRef.current || lastMountedIframeRef.current;
+        if (hiddenIframeUrlRef.current && iframeEl) {
+          const urlToRestore = hiddenIframeUrlRef.current;
+          hiddenIframeUrlRef.current = null;
+          setIframeSrc(urlToRestore);
+        }
+      }
+    };
+
+    const handleLeavePage = () => {
+      teardownActiveMediaRef.current();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('freeze', handleLeavePage);
+    window.addEventListener('pagehide', handleLeavePage);
+    window.addEventListener('beforeunload', handleLeavePage);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('freeze', handleLeavePage);
+      window.removeEventListener('pagehide', handleLeavePage);
+      window.removeEventListener('beforeunload', handleLeavePage);
+      teardownActiveMediaRef.current();
+    };
+  }, [isOpen, setIframeSrc]);
 
   // Activate Stream Server (Vanilla L4997-5085)
   const handleSelectServer = useCallback(
@@ -2559,7 +2678,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           <iframe
             ref={iframeRef}
             id="p-iframe"
-            src={isIframe && activeServer?.url ? activeServer.url : undefined}
+            src={isIframe && activeServer?.url && !isPageHidden ? activeServer.url : 'about:blank'}
             style={{
               display: isIframe ? 'block' : 'none',
               width: '100%',
