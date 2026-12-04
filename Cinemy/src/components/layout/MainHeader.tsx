@@ -417,55 +417,73 @@ export const MainHeader: React.FC<MainHeaderProps> = ({
         )}
       </header>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Mobile Bottom Navigation Bar — Liquid Glass Bounce Dock */}
       <nav className="mobile-bottom-nav" aria-label="Mobile Navigation">
         <button
           type="button"
           className={`mobile-nav-item ${path === '/' ? 'active' : ''}`}
-          onClick={() => navigate('/')}
+          onClick={() => (onHomeClick ? onHomeClick() : navigate('/'))}
         >
-          <House size={20} strokeWidth={1.5} className="mobile-nav-icon" />
+          <span className="mobile-nav-icon-wrap">
+            <House size={20} strokeWidth={1.7} className="mobile-nav-icon" />
+          </span>
           <span className="nav-label">Home</span>
+          <span className="mobile-nav-dot" aria-hidden="true" />
         </button>
         <button
           type="button"
           className={`mobile-nav-item ${path === '/movies' ? 'active' : ''}`}
           onClick={() => navigate('/movies')}
         >
-          <Clapperboard size={20} strokeWidth={1.5} className="mobile-nav-icon" />
+          <span className="mobile-nav-icon-wrap">
+            <Clapperboard size={20} strokeWidth={1.7} className="mobile-nav-icon" />
+          </span>
           <span className="nav-label">Movies</span>
+          <span className="mobile-nav-dot" aria-hidden="true" />
         </button>
         <button
           type="button"
           className={`mobile-nav-item ${path === '/series' ? 'active' : ''}`}
           onClick={() => navigate('/series')}
         >
-          <Tv size={20} strokeWidth={1.5} className="mobile-nav-icon" />
+          <span className="mobile-nav-icon-wrap">
+            <Tv size={20} strokeWidth={1.7} className="mobile-nav-icon" />
+          </span>
           <span className="nav-label">Series</span>
+          <span className="mobile-nav-dot" aria-hidden="true" />
         </button>
         <button
           type="button"
           className={`mobile-nav-item ${path === '/my-list' ? 'active' : ''}`}
           onClick={() => navigate('/my-list')}
         >
-          <Bookmark size={20} strokeWidth={1.5} className="mobile-nav-icon" />
+          <span className="mobile-nav-icon-wrap">
+            <Bookmark size={20} strokeWidth={1.7} className="mobile-nav-icon" />
+          </span>
           <span className="nav-label">My List</span>
+          <span className="mobile-nav-dot" aria-hidden="true" />
         </button>
         <button
           type="button"
           className={`mobile-nav-item ${path === '/search' ? 'active' : ''}`}
           onClick={() => navigate('/search')}
         >
-          <Search size={20} strokeWidth={1.5} className="mobile-nav-icon" />
+          <span className="mobile-nav-icon-wrap">
+            <Search size={20} strokeWidth={1.7} className="mobile-nav-icon" />
+          </span>
           <span className="nav-label">Search</span>
+          <span className="mobile-nav-dot" aria-hidden="true" />
         </button>
         <button
           type="button"
           className={`mobile-nav-item ${path === '/profile' ? 'active' : ''}`}
           onClick={() => navigate('/profile')}
         >
-          <UserRound size={20} strokeWidth={1.5} className="mobile-nav-icon" />
+          <span className="mobile-nav-icon-wrap">
+            <UserRound size={20} strokeWidth={1.7} className="mobile-nav-icon" />
+          </span>
           <span className="nav-label">Profile</span>
+          <span className="mobile-nav-dot" aria-hidden="true" />
         </button>
       </nav>
     </>
