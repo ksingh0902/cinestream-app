@@ -79,6 +79,15 @@ export const RouterProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     };
 
     const handlePopState = () => {
+      // Ignore synthetic popstate triggered when PlayerModal cleans up its own sentinel history entry
+      if ((window as any).__cinemyIgnoreNextPopstate) {
+        (window as any).__cinemyIgnoreNextPopstate = false;
+        return;
+      }
+      // While the player overlay is open, PlayerModal owns Back/popstate (Pause -> Close to previous page)
+      if (document.body.classList.contains('watch-page')) {
+        return;
+      }
       setPath(window.location.pathname || '/');
       setSearch(window.location.search || '');
       scrollToTop();

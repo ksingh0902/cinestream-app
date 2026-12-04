@@ -142,6 +142,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const lastMountedIframeRef = useRef<HTMLIFrameElement | null>(null);
   const [isPageHidden, setIsPageHidden] = useState<boolean>(false);
   const handleCloseRef = useRef<() => void>(() => {});
+  const handlePlayerBackRef = useRef<(fromPopState?: boolean) => void>(() => {});
+  const pausedByBackRef = useRef<boolean>(false);
+  const hasPlayerHistoryEntryRef = useRef<boolean>(false);
+  const lastBackHandledAtRef = useRef<number>(0);
   const isPreservingEpisodeFsRef = useRef<boolean>(false);
   const episodeFsPreserveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fsActivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -986,6 +990,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           break;
         }
         case 'BACK':
+          handlePlayerBackRef.current(false);
+          break;
         case 'HOME':
           handleCloseRef.current();
           break;
@@ -993,7 +999,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     });
 
     const v = videoRef.current;
-    const onPlayEvt = () => emitSnapshot('PLAYING', true);
+    const onPlayEvt = () => {
+      pausedByBackRef.current = false;
+      emitSnapshot('PLAYING', true);
+    };
     const onPauseEvt = () => emitSnapshot('PAUSED', true);
     const onWaitEvt = () => emitSnapshot('BUFFERING', true);
     const onEndEvt = () => emitSnapshot('ENDED', true);
@@ -1698,16 +1707,156 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   teardownActiveMediaRef.current = teardownActiveMedia;
 
   // Close player handler (Vanilla L5308-5396)
-  const handleClose = useCallback(() => {
-    setStatusNotice(null);
-    setShowRetryBtn(false);
-    setNextEpPopup(null);
-    setResumeBannerRecord(null);
-    teardownActiveMedia();
-    onClose();
-  }, [teardownActiveMedia, onClose]);
+  const handleClose = useCallback(
+    (fromPopState: boolean = false) => {
+      setStatusNotice(null);
+      setShowRetryBtn(false);
+      setNextEpPopup(null);
+      setResumeBannerRecord(null);
+      pausedByBackRef.current = false;
+      teardownActiveMedia();
 
-  handleCloseRef.current = handleClose;
+      // Remove our sentinel history entry cleanly so the next Back press on the Movie/Discovery page goes to Home
+      if (hasPlayerHistoryEntryRef.current) {
+        hasPlayerHistoryEntryRef.current = false;
+        if (!fromPopState && typeof window !== 'undefined' && window.history) {
+          (window as any).__cinemyIgnoreNextPopstate = true;
+          try {
+            window.history.back();
+          } catch {
+            (window as any).__cinemyIgnoreNextPopstate = false;
+          }
+        }
+      }
+
+      onClose();
+    },
+    [teardownActiveMedia, onClose]
+  );
+
+  handleCloseRef.current = () => handleClose(false);
+
+  // Two-step TV Back handler:
+  // 1st Back while playing -> Exit fullscreen (if active) & PAUSE movie (stay on player)
+  // 2nd Back while paused  -> Close player back to Movie Detail / Discovery page (NOT straight to Home)
+  const handlePlayerBack = useCallback(
+    (fromPopState: boolean = false) => {
+      const now = Date.now();
+      if (now - lastBackHandledAtRef.current < 320) {
+        // Duplicate popstate fired right after keydown for the same TV remote Back press
+        if (fromPopState && isOpen && typeof window !== 'undefined' && window.history) {
+          try {
+            window.history.pushState(
+              { ...(window.history.state || {}), __cinemyPlayer: true },
+              '',
+              window.location.href
+            );
+            hasPlayerHistoryEntryRef.current = true;
+          } catch {}
+        }
+        return;
+      }
+      lastBackHandledAtRef.current = now;
+
+      const isFs = checkIsPlayerInFullscreen();
+      const videoEl = videoRef.current || lastMountedVideoRef.current;
+      const iframeEl = iframeRef.current || lastMountedIframeRef.current;
+
+      const isNativeActivelyPlaying = Boolean(
+        isNativeVideo && videoEl && !videoEl.paused && !videoEl.ended
+      );
+      const isIframePlaying = Boolean(isIframe && iframeEl && !pausedByBackRef.current);
+      const shouldPauseFirst = isFs || isNativeActivelyPlaying || isIframePlaying;
+
+      if (shouldPauseFirst) {
+        if (isFs) {
+          togglePlayerFullscreen();
+        }
+        if (videoEl && !videoEl.paused) {
+          try {
+            videoEl.pause();
+          } catch {}
+        }
+        if (isIframe && iframeEl && iframeEl.contentWindow) {
+          const pauseMsgs = [
+            { player: true, action: 'pause' },
+            { action: 'pause' },
+            { type: 'pause' },
+            { event: 'command', func: 'pauseVideo', args: [] },
+          ];
+          for (const msg of pauseMsgs) {
+            try {
+              iframeEl.contentWindow.postMessage(msg, '*');
+              iframeEl.contentWindow.postMessage(JSON.stringify(msg), '*');
+            } catch {}
+          }
+        }
+        isActivelyPlayingRef.current = false;
+        pausedByBackRef.current = true;
+        flushProgressRef.current();
+        showHud('Paused — Press Back again to exit');
+
+        // Re-push our sentinel history entry if this was triggered by browser popstate
+        if (fromPopState && typeof window !== 'undefined' && window.history) {
+          try {
+            window.history.pushState(
+              { ...(window.history.state || {}), __cinemyPlayer: true },
+              '',
+              window.location.href
+            );
+            hasPlayerHistoryEntryRef.current = true;
+          } catch {}
+        }
+        return;
+      }
+
+      // Already paused -> close player and return to the underlying Movie Detail / Discovery page
+      handleClose(fromPopState);
+    },
+    [
+      isOpen,
+      isNativeVideo,
+      isIframe,
+      checkIsPlayerInFullscreen,
+      togglePlayerFullscreen,
+      showHud,
+      handleClose,
+    ]
+  );
+
+  handlePlayerBackRef.current = handlePlayerBack;
+
+  // Push a sentinel history entry while PlayerModal is open so TV browser Back (popstate)
+  // is intercepted cleanly (Playing -> Paused -> Movie Detail/Discovery -> Home)
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined' || !window.history) return;
+
+    pausedByBackRef.current = false;
+    if (!hasPlayerHistoryEntryRef.current) {
+      try {
+        window.history.pushState(
+          { ...(window.history.state || {}), __cinemyPlayer: true },
+          '',
+          window.location.href
+        );
+        hasPlayerHistoryEntryRef.current = true;
+      } catch {}
+    }
+
+    const onPopState = () => {
+      if ((window as any).__cinemyIgnoreNextPopstate) {
+        (window as any).__cinemyIgnoreNextPopstate = false;
+        return;
+      }
+      hasPlayerHistoryEntryRef.current = false;
+      handlePlayerBackRef.current(true);
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [isOpen]);
 
   // Keep references to the mounted DOM media elements so cleanup can stop them even after React nulls refs
   useEffect(() => {
@@ -1879,15 +2028,9 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       // 1. Check Back / Exit key first across all TV remotes (Android, Samsung Tizen, LG webOS, Fire TV)
       if (isBackOrExitKey(e)) {
-        if (checkIsPlayerInFullscreen()) {
-          e.preventDefault();
-          e.stopPropagation();
-          togglePlayerFullscreen();
-          return;
-        }
         e.preventDefault();
         e.stopPropagation();
-        handleClose();
+        handlePlayerBackRef.current(false);
         return;
       }
 
@@ -2546,7 +2689,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             id="btn-watch-back"
             type="button"
             className="btn-watch-back"
-            onClick={handleClose}
+            onClick={() => handleClose(false)}
             title="Back to Home"
           >
             &larr; Back to Home
@@ -2568,7 +2711,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           <button
             type="button"
             className="btn-close"
-            onClick={handleClose}
+            onClick={() => handleClose(false)}
             title="Close Player (Escape)"
           >
             ✕ Close

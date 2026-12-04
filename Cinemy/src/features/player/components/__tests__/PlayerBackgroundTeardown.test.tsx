@@ -195,4 +195,96 @@ describe('PlayerModal TV Home & Background Teardown', () => {
 
     expect(iframe.src).toContain('https://embed.example.com/e/abc123');
   });
+
+  it('TV Back step-by-step: 1st Back pauses playing movie (stays on player), 2nd Back closes to previous page', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockResolveStream.mockResolvedValue({
+      type: 'hls',
+      url: 'https://stream.example.com/master.m3u8',
+      servers: [{ label: 'Server 1', kind: 'hls', url: 'https://stream.example.com/master.m3u8' }],
+    });
+
+    const onClose = vi.fn();
+    const { container } = render(
+      <PlayerModal isOpen={true} target={SAMPLE_TARGET} onClose={onClose} />
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('video')).toBeTruthy();
+    });
+
+    const video = container.querySelector('video') as HTMLVideoElement;
+    let isPaused = false;
+    Object.defineProperty(video, 'paused', {
+      configurable: true,
+      get: () => isPaused,
+    });
+    const pauseSpy = vi.spyOn(video, 'pause').mockImplementation(() => {
+      isPaused = true;
+    });
+    const loadSpy = vi.spyOn(video, 'load').mockImplementation(() => {});
+
+    // 1st Back press on TV remote while playing -> MUST pause and NOT close player
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Back', bubbles: true }));
+    });
+
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Advance past 320ms duplicate-event debounce window
+    vi.advanceTimersByTime(400);
+
+    // 2nd Back press while paused -> MUST close player back to Movie Detail / Discovery page
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Back', bubbles: true }));
+    });
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(loadSpy).toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it('TV browser popstate Back on iframe: 1st popstate pauses & re-pushes guard, 2nd popstate closes player', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockResolveStream.mockResolvedValue({
+      type: 'iframe',
+      url: 'https://embed.example.com/e/tv123',
+      servers: [{ label: 'Server 1', kind: 'iframe', url: 'https://embed.example.com/e/tv123' }],
+    });
+
+    const pushStateSpy = vi.spyOn(window.history, 'pushState');
+    const onClose = vi.fn();
+    const { container } = render(
+      <PlayerModal isOpen={true} target={SAMPLE_TARGET} onClose={onClose} />
+    );
+
+    await waitFor(() => {
+      const iframe = container.querySelector('iframe') as HTMLIFrameElement | null;
+      expect(iframe?.src).toContain('https://embed.example.com/e/tv123');
+    });
+
+    // Sentinel history entry pushed on open
+    expect(pushStateSpy).toHaveBeenCalled();
+    const pushesAfterOpen = pushStateSpy.mock.calls.length;
+
+    // 1st physical TV Back triggering browser popstate -> pauses & re-pushes guard, does NOT close
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(pushStateSpy.mock.calls.length).toBeGreaterThan(pushesAfterOpen);
+
+    // Advance past debounce window
+    vi.advanceTimersByTime(400);
+
+    // 2nd physical TV Back triggering browser popstate -> closes player back to Movie Detail page
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
 });
