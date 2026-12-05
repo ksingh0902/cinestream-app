@@ -412,7 +412,7 @@ def stream(
             _is_non_embed_catalog_url(row["player_url"])
             or any(h in cached_blob for h in ("moviesdrive", "moviesdrives", "flixmovie.cc"))
             or (source == "moviesdrive" and "playdrive." not in cached_blob)
-            or (source == "flixmovie" and (not row["tmdb_id"] or _is_year_like_id(row["tmdb_id"])))
+            or (source == "flixmovie" and (not row["tmdb_id"] or _is_year_like_id(row["tmdb_id"]) or "vidfast.pro" not in cached_blob))
             or re.search(r"/(?:movie|tv)/(?:19\d{2}|20\d{2})(?:[/?\"'&]|$)", cached_blob)
         ):
             is_fresh = False

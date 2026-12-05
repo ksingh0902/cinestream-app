@@ -361,8 +361,13 @@ def enrich_stream_servers(
                 "provider_id": "vip",
             })
 
-            # 3C. Secondary Fast UI & 123Embed / Cinesrc / 111Movies for Movies7 / Ask4Movies
-            if source in ("movies7", "ask4movie"):
+            # 3C. Secondary Fast UI & Cinesrc / 111Movies / VidLink fallbacks
+            if source in ("movies7", "ask4movie", "flixmovie", "moviesdrive"):
+                vidfast_url = (
+                    f"https://vidfast.pro/tv/{tid}/{s}/{e}?autoPlay=true"
+                    if is_series
+                    else f"https://vidfast.pro/movie/{tid}?autoPlay=true"
+                )
                 cinesrc_url = (
                     f"https://cinesrc.st/embed/tv/{tid}/{s}/{e}"
                     if is_series
@@ -373,8 +378,15 @@ def enrich_stream_servers(
                     if is_series
                     else f"https://111movies.net/movie/{tid}"
                 )
+                vidlink_url = (
+                    f"https://vidlink.pro/tv/{tid}/{s}/{e}"
+                    if is_series
+                    else f"https://vidlink.pro/movie/{tid}"
+                )
+                raw_candidates.append({"label": "Fast UI - HD", "url": vidfast_url, "kind": "iframe"})
                 raw_candidates.append({"label": "Cinesrc - HD", "url": cinesrc_url, "kind": "iframe"})
                 raw_candidates.append({"label": "111Movies - Multi", "url": m111_url, "kind": "iframe"})
+                raw_candidates.append({"label": "VidLink - HD", "url": vidlink_url, "kind": "iframe"})
             elif source in ("yomovies", "dooflix"):
                 vidfast_url = (
                     f"https://vidfast.pro/tv/{tid}/{s}/{e}?autoPlay=true"
