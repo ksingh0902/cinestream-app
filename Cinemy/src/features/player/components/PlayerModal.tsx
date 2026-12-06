@@ -2641,13 +2641,14 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const hasAltSources = sameSources.length > 0 || otherEditions.length > 0;
 
   const getSourceBadge = (source?: string) => {
-    const s = (source || 'yomovies').toLowerCase();
+    const s = (source || '').toLowerCase();
+    if (!s || s.includes('yomovies') || s === 'ym') return null;
     if (s.includes('moviesdrive') || s === 'md') return <span className="src-badge md">📀 md</span>;
     if (s.includes('flixmovie') || s === 'fm') return <span className="src-badge fm">🎞️ fm</span>;
     if (s.includes('ask')) return <span className="src-badge ask">🍿 ask</span>;
     if (s.includes('doo')) return <span className="src-badge doo">▶️ doo</span>;
     if (s.includes('movie7') || s.includes('m7')) return <span className="src-badge m7">⚡ 7</span>;
-    return <span className="src-badge ym">🎬 ym</span>;
+    return null;
   };
 
   const getSourceLabel = (source?: string) => {
@@ -2701,7 +2702,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         {/* 2. Title & Action Buttons Row (Vanilla L2486-2494) */}
         <div className="row prod-player-title-row">
           <h2 id="p-title" className="prod-player-title" title={`${baseTitle}${epSuffix}${yr}`}>
-            {getSourceBadge(effectiveSource)}{' '}
+            {(() => {
+              const badge = getSourceBadge(effectiveSource);
+              return badge ? <>{badge} </> : null;
+            })()}
             {effectiveHindiDubbed && <span className="dub-badge">🎙️ Hindi Dubbed</span>}{' '}
             <span className="title-text">
               {baseTitle}

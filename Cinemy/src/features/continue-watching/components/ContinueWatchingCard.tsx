@@ -48,7 +48,7 @@ export const ContinueWatchingCard: React.FC<ContinueWatchingCardProps> = ({
         return <span className="cw-card-badge m7">M7</span>;
       case 'yomovies':
       default:
-        return <span className="cw-card-badge ym">YM</span>;
+        return null;
     }
   };
 
