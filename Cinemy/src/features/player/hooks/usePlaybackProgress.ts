@@ -38,9 +38,13 @@ export function usePlaybackProgress({
   const onPlaybackStartedRef = useRef(onPlaybackStarted);
   onPlaybackStartedRef.current = onPlaybackStarted;
 
+  const targetKey = target ? buildContentId(target) : null;
+
+  const [telemetryTargetKey, setTelemetryTargetKey] = useState<string | null>(targetKey);
   const [currentTime, setCurrentTime] = useState<number>(target?.resumeTime || 0);
   const [duration, setDuration] = useState<number | null>(null);
   const [hasVerifiedDuration, setHasVerifiedDuration] = useState<boolean>(false);
+  const [hasStartedPlayback, setHasStartedPlayback] = useState<boolean>(false);
   const [isEnded, setIsEnded] = useState<boolean>(false);
 
   const lastSaveTimeRef = useRef<number>(0);
@@ -50,17 +54,28 @@ export function usePlaybackProgress({
   const hasConfirmedPlaybackRef = useRef<boolean>(false);
 
   const progressRef = useRef({
+    targetKey,
     currentTime: target?.resumeTime || 0,
     duration: null as number | null,
     hasVerifiedDuration: false,
     isEnded: false,
   });
 
+  // Synchronously guard returned telemetry so a target/episode switch can NEVER expose
+  // the outgoing episode's currentTime/duration/isEnded on the transition render.
+  const isTelemetryForCurrentTarget = Boolean(targetKey && telemetryTargetKey === targetKey);
+  const safeCurrentTime = isTelemetryForCurrentTarget ? currentTime : (target?.resumeTime || 0);
+  const safeDuration = isTelemetryForCurrentTarget ? duration : null;
+  const safeHasVerifiedDuration = isTelemetryForCurrentTarget ? hasVerifiedDuration : false;
+  const safeHasStartedPlayback = isTelemetryForCurrentTarget ? hasStartedPlayback : false;
+  const safeIsEnded = isTelemetryForCurrentTarget ? isEnded : false;
+
   progressRef.current = {
-    currentTime,
-    duration,
-    hasVerifiedDuration,
-    isEnded,
+    targetKey: telemetryTargetKey,
+    currentTime: safeCurrentTime,
+    duration: safeDuration,
+    hasVerifiedDuration: safeHasVerifiedDuration,
+    isEnded: safeIsEnded,
   };
 
   // Target transition: flush previous content progress and initialize new target
@@ -117,15 +132,18 @@ export function usePlaybackProgress({
           : 0;
 
       const initResume = target.resumeTime || legitimateSavedTime || 0;
+      setTelemetryTargetKey(targetKey);
       setCurrentTime(initResume);
       setDuration(null);
       setHasVerifiedDuration(false);
+      setHasStartedPlayback(false);
       setIsEnded(false);
       lastSaveTimeRef.current = 0;
       iframeBaseOffsetRef.current = initResume;
       iframeWatchStartRef.current = Date.now();
       hasConfirmedPlaybackRef.current = false;
       progressRef.current = {
+        targetKey,
         currentTime: initResume,
         duration: null,
         hasVerifiedDuration: false,
@@ -140,16 +158,33 @@ export function usePlaybackProgress({
           : 0;
 
       const initResume = target.resumeTime || legitimateSavedTime || 0;
-      if (initResume > 0) {
-        setCurrentTime(initResume);
-        progressRef.current.currentTime = initResume;
-      }
+      setTelemetryTargetKey(targetKey);
+      setCurrentTime(initResume);
+      setDuration(null);
+      setHasVerifiedDuration(false);
+      setHasStartedPlayback(false);
+      setIsEnded(false);
+      progressRef.current = {
+        targetKey,
+        currentTime: initResume,
+        duration: null,
+        hasVerifiedDuration: false,
+        isEnded: false,
+      };
       iframeBaseOffsetRef.current = initResume;
       iframeWatchStartRef.current = Date.now();
       hasConfirmedPlaybackRef.current = false;
+    } else if (!target) {
+      setTelemetryTargetKey(null);
+      setCurrentTime(0);
+      setDuration(null);
+      setHasVerifiedDuration(false);
+      setHasStartedPlayback(false);
+      setIsEnded(false);
+      hasConfirmedPlaybackRef.current = false;
     }
     prevTargetRef.current = target;
-  }, [target, scopedKey]);
+  }, [target, targetKey, scopedKey]);
 
   // Unified save progress callback matching Vanilla savePlaybackProgress (L3564-3666)
   const saveProgress = useCallback(
@@ -249,25 +284,35 @@ export function usePlaybackProgress({
   }, [saveProgress]);
 
   // Native HTML5 Video telemetry listeners (Vanilla L3730-3772)
+  // Guarded on !isResolving && Boolean(streamSrc) && Boolean(targetKey) so stale events from an
+  // outgoing episode's singleton <video> cannot fire during episode transitions or failed loads.
   useEffect(() => {
-    if (isIframe) return;
+    if (isIframe || isResolving || !streamSrc || !targetKey) return;
     const video = videoRef.current;
     if (!video) return;
 
+    let cancelled = false;
+    const boundKey = targetKey;
+
     const handleTimeUpdate = () => {
-      if (isNaN(video.currentTime)) return;
+      if (cancelled || isNaN(video.currentTime)) return;
       const cur = video.currentTime;
       const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
 
       if (cur > 0 && !video.paused) {
         hasConfirmedPlaybackRef.current = true;
+        setHasStartedPlayback(true);
         onPlaybackStartedRef.current?.();
       }
 
+      setTelemetryTargetKey(boundKey);
+      progressRef.current.targetKey = boundKey;
       progressRef.current.currentTime = cur;
       if (dur) {
         progressRef.current.duration = dur;
         progressRef.current.hasVerifiedDuration = true;
+        setDuration(dur);
+        setHasVerifiedDuration(true);
       }
 
       setCurrentTime(cur);
@@ -275,20 +320,29 @@ export function usePlaybackProgress({
     };
 
     const handlePlay = () => {
+      if (cancelled) return;
       hasConfirmedPlaybackRef.current = true;
+      setTelemetryTargetKey(boundKey);
+      setHasStartedPlayback(true);
+      setIsEnded(false);
+      progressRef.current.isEnded = false;
       onPlaybackStartedRef.current?.();
     };
 
     const handleDurationChange = () => {
+      if (cancelled) return;
       if (Number.isFinite(video.duration) && video.duration > 0) {
+        setTelemetryTargetKey(boundKey);
         setDuration(video.duration);
         setHasVerifiedDuration(true);
+        progressRef.current.targetKey = boundKey;
         progressRef.current.duration = video.duration;
         progressRef.current.hasVerifiedDuration = true;
       }
     };
 
     const handlePause = () => {
+      if (cancelled) return;
       const cur = video.currentTime;
       const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
       progressRef.current.currentTime = cur;
@@ -296,7 +350,18 @@ export function usePlaybackProgress({
     };
 
     const handleEnded = () => {
+      // Ignore stale/spurious ended events before playback has started or far from the episode end
+      if (cancelled || !hasConfirmedPlaybackRef.current) return;
+      if (Number.isFinite(video.duration) && video.duration > 0 && Number.isFinite(video.currentTime)) {
+        const minEndTime =
+          video.duration > 180 ? video.duration - 180 : video.duration * 0.5;
+        if (video.currentTime < minEndTime) {
+          return;
+        }
+      }
+      setTelemetryTargetKey(boundKey);
       setIsEnded(true);
+      progressRef.current.targetKey = boundKey;
       progressRef.current.isEnded = true;
       saveProgress(true, video.currentTime, video.duration);
       onEnded?.();
@@ -311,6 +376,7 @@ export function usePlaybackProgress({
     video.addEventListener('ended', handleEnded);
 
     return () => {
+      cancelled = true;
       video.removeEventListener('timeupdate', handleTimeUpdate);
       video.removeEventListener('play', handlePlay);
       video.removeEventListener('playing', handlePlay);
@@ -319,7 +385,7 @@ export function usePlaybackProgress({
       video.removeEventListener('pause', handlePause);
       video.removeEventListener('ended', handleEnded);
     };
-  }, [isIframe, videoRef, streamSrc, isResolving, saveProgress, onEnded]);
+  }, [isIframe, videoRef, streamSrc, isResolving, targetKey, saveProgress, onEnded]);
 
   // Vanilla startIframeWatchTracker (L2844-2880): 1s wall-clock tracker for embeds without postMessage
   useEffect(() => {
@@ -368,9 +434,13 @@ export function usePlaybackProgress({
 
   // Permitted iframe postMessage telemetry listener (Vanilla L6065-6171)
   useEffect(() => {
-    if (!isIframe) return;
+    if (!isIframe || isResolving || !targetKey) return;
+
+    let cancelled = false;
+    const boundKey = targetKey;
 
     const handleMessage = (event: MessageEvent) => {
+      if (cancelled) return;
       try {
         const frame = iframeRef.current;
         if (!frame || frame.style.display === 'none') return;
@@ -421,8 +491,11 @@ export function usePlaybackProgress({
 
         if (hasValidDur) {
           hasConfirmedPlaybackRef.current = true;
+          setTelemetryTargetKey(boundKey);
+          setHasStartedPlayback(true);
           setDuration(tot);
           setHasVerifiedDuration(true);
+          progressRef.current.targetKey = boundKey;
           progressRef.current.duration = tot;
           progressRef.current.hasVerifiedDuration = true;
           onPlaybackStartedRef.current?.();
@@ -432,6 +505,8 @@ export function usePlaybackProgress({
           }
         } else if (hasValidCur) {
           hasConfirmedPlaybackRef.current = true;
+          setTelemetryTargetKey(boundKey);
+          setHasStartedPlayback(true);
           if (progressRef.current.hasVerifiedDuration && cur <= (progressRef.current.duration || 0) + 5) {
             setCurrentTime(cur);
             progressRef.current.currentTime = cur;
@@ -470,9 +545,10 @@ export function usePlaybackProgress({
 
     window.addEventListener('message', handleMessage);
     return () => {
+      cancelled = true;
       window.removeEventListener('message', handleMessage);
     };
-  }, [isIframe, activeIframeOrigin, iframeRef, saveProgress, onEnded]);
+  }, [isIframe, isResolving, targetKey, activeIframeOrigin, iframeRef, saveProgress, onEnded]);
 
   // Page visibility change / pagehide / beforeunload save (Vanilla L3773-3777)
   useEffect(() => {
@@ -498,10 +574,12 @@ export function usePlaybackProgress({
   }, [saveProgress]);
 
   return {
-    currentTime,
-    duration,
-    hasVerifiedDuration,
-    isEnded,
+    currentTime: safeCurrentTime,
+    duration: safeDuration,
+    hasVerifiedDuration: safeHasVerifiedDuration,
+    hasStartedPlayback: safeHasStartedPlayback,
+    isEnded: safeIsEnded,
+    telemetryTargetKey,
     saveProgress,
     flushProgress,
   };

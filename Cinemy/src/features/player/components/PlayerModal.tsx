@@ -176,7 +176,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
   const activeStreamAbortRef = useRef<AbortController | null>(null);
   const seasonsAbortRef = useRef<AbortController | null>(null);
-  const isTransitioningRef = useRef<boolean>(false);
 
   // HUD helper (Vanilla L4152-4158)
   const showHud = useCallback((text: string) => {
@@ -617,13 +616,23 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
   const handlePlaybackStarted = useCallback(() => {
     playbackStartedRef.current = true;
+    isNextEpTransitioningRef.current = false;
+    setIsNextEpLoading(false);
     clearWatchdog();
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     setStatusNotice(null);
   }, [clearWatchdog]);
 
   // Continue Watching & Telemetry Hook
-  const { currentTime, duration, hasVerifiedDuration, flushProgress } = usePlaybackProgress({
+  const {
+    currentTime,
+    duration,
+    hasVerifiedDuration,
+    hasStartedPlayback,
+    isEnded,
+    telemetryTargetKey,
+    flushProgress,
+  } = usePlaybackProgress({
     target: currentTarget,
     videoRef,
     iframeRef,
@@ -637,23 +646,36 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const flushProgressRef = useRef<() => void>(flushProgress);
   flushProgressRef.current = flushProgress;
 
-  // Check and trigger Next Episode popup when verified duration & remaining <= 180s (Vanilla L3674-3727)
+  // Check and trigger Next Episode popup only when the CURRENTLY ACTIVE episode
+  // has started playback and reached its legitimate end-of-episode trigger (Vanilla L3674-3727)
   useEffect(() => {
     if (!isSeries || !currentTarget || !seriesData) {
       setNextEpPopup(null);
       return;
     }
-    if (!hasVerifiedDuration || !duration || !Number.isFinite(duration) || duration <= 0) {
+    // Never show while resolving a new episode, during an episode transition, or after a load failure
+    if (isResolving || resolveError || isNextEpLoading) {
+      setNextEpPopup(null);
+      return;
+    }
+
+    const activeContentId = buildContentId(currentTarget);
+    // Strict episode ownership: ignore telemetry belonging to a previous episode
+    if (!hasStartedPlayback || telemetryTargetKey !== activeContentId) {
       return;
     }
 
     const REMAINING_THRESHOLD = 180;
-    const remaining = duration - currentTime;
     let isEligible = false;
-    if (duration > REMAINING_THRESHOLD) {
-      isEligible = remaining > 0 && remaining <= REMAINING_THRESHOLD && currentTime >= 5;
-    } else {
-      isEligible = currentTime >= duration * 0.5 && remaining > 0 && currentTime >= 5;
+    if (isEnded) {
+      isEligible = true;
+    } else if (hasVerifiedDuration && duration && Number.isFinite(duration) && duration > 0) {
+      const remaining = duration - currentTime;
+      if (duration > REMAINING_THRESHOLD) {
+        isEligible = remaining >= 0 && remaining <= REMAINING_THRESHOLD && currentTime >= 5;
+      } else {
+        isEligible = currentTime >= duration * 0.5 && remaining >= 0 && currentTime >= 5;
+      }
     }
     if (!isEligible) return;
 
@@ -667,7 +689,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     }
 
     const next = getNextEpisodeInfo(activeSeasonNum, activeEpisodeNum, seriesData);
-    if (!next || !next.hasNext) return;
+    if (!next || !next.hasNext) {
+      setNextEpPopup(null);
+      return;
+    }
 
     shownNextEpPopupKeyRef.current = epKey;
     setNextEpPopup(next);
@@ -675,6 +700,12 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     isSeries,
     currentTarget,
     seriesData,
+    isResolving,
+    resolveError,
+    isNextEpLoading,
+    hasStartedPlayback,
+    telemetryTargetKey,
+    isEnded,
     hasVerifiedDuration,
     duration,
     currentTime,
@@ -755,11 +786,9 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const handleSelectEpisode = useCallback(
     (seasonNum: number, episodeNum: number, epMovieId?: number | string | null) => {
       if (!currentTarget) return;
-      if (isTransitioningRef.current) return;
-      isTransitioningRef.current = true;
-      window.setTimeout(() => {
-        isTransitioningRef.current = false;
-      }, 500);
+      if (isNextEpTransitioningRef.current) return;
+      isNextEpTransitioningRef.current = true;
+      setIsNextEpLoading(true);
 
       // Preserve fullscreen across episode transition (Vanilla L4881-4895)
       const wasInFs = checkIsPlayerInFullscreen();
@@ -789,12 +818,32 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       // Save outgoing episode progress
       flushProgressRef.current();
 
-      // Reset popup & server tracking for new episode
+      // Immediately stop outgoing media so stale ended/timeupdate events from the previous episode cannot fire
+      if (videoRef.current) {
+        try {
+          videoRef.current.pause();
+          videoRef.current.removeAttribute('src');
+          videoRef.current.load();
+        } catch {}
+      }
+      if (iframeRef.current && !wasInFs) {
+        try {
+          setIframeSrc('about:blank');
+        } catch {}
+      }
+
+      // Immediately hide Play Next popup & reset episode-end flags for the new episode.
+      // Keep isNextEpTransitioningRef armed until the new episode resolves/starts so rapid clicks cannot skip episodes.
       dismissNextEpisodePopup();
       shownNextEpPopupKeyRef.current = '';
       dismissedNextEpPopupKeyRef.current = '';
-      isNextEpTransitioningRef.current = false;
-      setIsNextEpLoading(false);
+      isNextEpTransitioningRef.current = true;
+      setIsNextEpLoading(true);
+      setStreamInfo(null);
+      streamInfoRef.current = null;
+      setResolveError(null);
+      setShowRetryBtn(false);
+      setIsResolving(true);
 
       clearWatchdog();
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -832,7 +881,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       });
       setSelectedSeasonTab(seasonNum);
     },
-    [currentTarget, checkIsPlayerInFullscreen, dismissNextEpisodePopup, clearWatchdog]
+    [currentTarget, checkIsPlayerInFullscreen, dismissNextEpisodePopup, clearWatchdog, setIframeSrc]
   );
 
   // Trigger Play Next Episode button / shortcut (Vanilla L4681-4760)
@@ -850,8 +899,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         dismissNextEpisodePopup();
         return;
       }
-      isNextEpTransitioningRef.current = true;
-      setIsNextEpLoading(true);
       showHud(`Playing ${next.label}`);
       handleSelectEpisode(next.season, next.episode, next.movieId);
     },
@@ -1114,10 +1161,13 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         setStreamInfo(info);
         setActiveServerIndex(0);
         setIsResolving(false);
+        isNextEpTransitioningRef.current = false;
+        setIsNextEpLoading(false);
 
         if (info.servers && info.servers.length > 0) {
           startWatchdogRef.current(0);
         } else {
+          setNextEpPopup(null);
           setResolveError('No playable stream available for this title across verified sources.');
           setShowRetryBtn(true);
         }
@@ -1129,9 +1179,12 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           return;
         }
         setStatusNotice(null);
+        setNextEpPopup(null);
         setResolveError(err.message || 'No playable stream for this title.');
         setShowRetryBtn(true);
         setIsResolving(false);
+        isNextEpTransitioningRef.current = false;
+        setIsNextEpLoading(false);
       }
     },
     []
