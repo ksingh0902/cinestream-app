@@ -47,18 +47,41 @@ export const MainHeader: React.FC<MainHeaderProps> = ({
   const [isProfileOpen, setIsProfileOpen] = useState(false);
 
   const debouncedQuery = useDebounce(query, 300);
+  const headerRef = useRef<HTMLElement>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const profileMenuRef = useRef<HTMLDivElement>(null);
 
-  // Monitor scroll for frosted glass appearance
+  // Sync actual header height to --header-height so full-bleed Hero bleeds seamlessly behind the transparent top nav
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || typeof document === 'undefined') return;
+
+    const updateHeight = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) {
+        document.documentElement.style.setProperty('--header-height', `${Math.round(h)}px`);
+      }
+    };
+
+    updateHeight();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateHeight);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateHeight, { passive: true });
+    return () => window.removeEventListener('resize', updateHeight);
+  }, [showCategoryBar]);
+
+  // Monitor scroll: transparent over the hero at top, solid once scrolled
   useEffect(() => {
     const handleScroll = () => {
-      setIsScrolled(window.scrollY > 20);
+      setIsScrolled(window.scrollY > 24);
     };
     handleScroll();
     window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
+  }, [path]);
 
   // Close search dropdown on click outside
   useEffect(() => {
@@ -163,9 +186,20 @@ export const MainHeader: React.FC<MainHeaderProps> = ({
     return path.startsWith(target);
   };
 
+  const isHeroRoute =
+    path === '/' &&
+    showCategoryBar &&
+    (!activeCategory || (activeCategory.category === 'all' && !activeCategory.genre));
+
+  const headerStateClass = isScrolled
+    ? 'scrolled'
+    : isHeroRoute
+      ? 'transparent'
+      : 'solid-top';
+
   return (
     <>
-      <header className={`main-header ${isScrolled ? 'scrolled' : 'transparent'}`}>
+      <header ref={headerRef} className={`main-header ${headerStateClass}`}>
         <div className="header-inner">
           {/* Left: Brand & Desktop Navigation */}
           <div className="header-left-group">
