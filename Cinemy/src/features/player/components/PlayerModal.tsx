@@ -108,7 +108,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   // HUD & Subtitle state
   const [hudText, setHudText] = useState<string>('');
   const [hudVisible, setHudVisible] = useState<boolean>(false);
-  const [ccEnabled, setCcEnabled] = useState<boolean>(true);
+  const [, setCcEnabled] = useState<boolean>(true);
   const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Skip 10s accumulator state (Vanilla L2580-2581, L4161-4223)
@@ -2721,38 +2721,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           >
             ✕ Close
           </button>
-          <div className="btn-group">
-            <button
-              id="btn-rewind"
-              type="button"
-              className="btn-action"
-              style={{ display: isIframe ? 'none' : 'inline-flex' }}
-              onClick={() => handleSkip(-1)}
-              title="Rewind 10s (Left Arrow / Click)"
-            >
-              ⏪ -10s
-            </button>
-            <button
-              id="btn-forward"
-              type="button"
-              className="btn-action"
-              style={{ display: isIframe ? 'none' : 'inline-flex' }}
-              onClick={() => handleSkip(1)}
-              title="Skip Forward 10s (Right Arrow / Click)"
-            >
-              ⏩ +10s
-            </button>
-            <button
-              id="btn-cc"
-              type="button"
-              className="btn-action"
-              style={{ display: isIframe ? 'none' : 'inline-flex' }}
-              onClick={toggleCC}
-              title="Toggle English Subtitles (Press C)"
-            >
-              CC: English ({ccEnabled ? 'ON' : 'OFF'})
-            </button>
-          </div>
         </div>
 
         {/* 3. Server Switcher (Vanilla L2495, L5145-5158) */}
