@@ -30,22 +30,41 @@ from app.auth.store import init_auth_db
 from app.tv import tv_router, init_tv_db
 
 import asyncio
+import ipaddress
 import os
+import socket
 
-app = FastAPI(title="CineMyMovies API")
+_ENABLE_API_DOCS = os.getenv("ENABLE_API_DOCS", "false").lower() == "true"
+
+app = FastAPI(
+    title="CineMyMovies API",
+    docs_url="/docs" if _ENABLE_API_DOCS else None,
+    redoc_url="/redoc" if _ENABLE_API_DOCS else None,
+    openapi_url="/openapi.json" if _ENABLE_API_DOCS else None,
+)
 app.include_router(auth_router)
 app.include_router(catalog_router)
 app.include_router(discovery_router)
 app.include_router(stream_router)
 app.include_router(tv_router)
 
+_DEFAULT_ALLOWED_ORIGINS = [
+    "https://137-23-48-95.sslip.io",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+]
+_env_origins = [o.strip().rstrip("/") for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+_ALLOWED_ORIGINS = _env_origins if _env_origins else _DEFAULT_ALLOWED_ORIGINS
+
 app.add_middleware(PrivateAccessMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"^https?://.*",
+    allow_origins=_ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-CSRF-Token", "Authorization", "Range"],
 )
 
 _sync_task: Optional[asyncio.Task] = None
@@ -461,12 +480,53 @@ def _signed_segment_url(url: str, now: Optional[int] = None) -> str:
     return f'/seg/{token}/{expires}/{raw_path}'
 
 
+def _validate_proxy_url(raw_url: str) -> str:
+    """Block SSRF against loopback, private LAN, and cloud metadata IPs (e.g. 169.254.169.254)."""
+    parsed = urlparse(raw_url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(400, "Invalid proxy URL")
+    host = parsed.hostname.strip().lower()
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local") or host.endswith(".internal"):
+        raise HTTPException(403, "Proxy target host is not allowed")
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+    except socket.gaierror:
+        raise HTTPException(400, "Could not resolve proxy target host")
+    for info in infos:
+        ip_str = info[4][0]
+        ip_obj = ipaddress.ip_address(ip_str)
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            raise HTTPException(403, "Proxy target IP is not allowed")
+    return raw_url
+
+
+async def _safe_proxy_get(url: str, headers: dict, timeout: int) -> httpx.Response:
+    """Fetch a proxy URL while validating the initial URL and every redirect target against SSRF."""
+    current = _validate_proxy_url(url)
+    for _ in range(5):
+        r = await _client.get(current, headers=headers, timeout=timeout, follow_redirects=False)
+        if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+            current = _validate_proxy_url(urljoin(current, r.headers["location"]))
+            continue
+        return r
+    raise HTTPException(502, "Too many upstream redirects")
+
+
 @app.api_route("/proxy/hls", methods=["GET", "HEAD"])
 async def proxy_hls(u: str = Query(...)):
     """Fetch only playlists and route segment bytes to Nginx in production."""
-    url = unquote(u)
+    url = _validate_proxy_url(unquote(u))
     try:
-        r = await _client.get(url, headers=headers_for(url), timeout=12)
+        r = await _safe_proxy_get(url, headers=headers_for(url), timeout=12)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(504, f"upstream playlist error: {e}")
     if r.status_code >= 400:
@@ -507,13 +567,15 @@ async def proxy_seg(u: str = Query(...), request: Request = None):
     """Local fallback only; production Nginx owns /seg byte relay."""
     if _SEGMENT_SECRET:
         raise HTTPException(404, "Production segment relay is served by Nginx")
-    url = unquote(u)
+    url = _validate_proxy_url(unquote(u))
     hdrs = headers_for(url)
     rng = request.headers.get("range") if request else None
     if rng:
         hdrs["Range"] = rng
     try:
-        r = await _client.get(url, headers=hdrs, timeout=15)
+        r = await _safe_proxy_get(url, headers=hdrs, timeout=15)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(504, f"upstream segment error: {e}")
 
@@ -533,8 +595,7 @@ _sub_cache: dict[int, str] = {}
 async def subtitles(mid: int):
     """Provide English WebVTT subtitles for each movie (Task 3)."""
     if mid in _sub_cache:
-        return Response(_sub_cache[mid], media_type="text/vtt; charset=utf-8",
-                        headers={"Access-Control-Allow-Origin": "*"})
+        return Response(_sub_cache[mid], media_type="text/vtt; charset=utf-8")
 
     r = db().execute("SELECT title, year FROM movies WHERE id=?", (mid,)).fetchone()
     if not r:
@@ -564,8 +625,7 @@ async def subtitles(mid: int):
 
     _sub_cache[mid] = vtt
     return Response(vtt, media_type="text/vtt; charset=utf-8",
-                    headers={"Access-Control-Allow-Origin": "*",
-                             "Cache-Control": "public, max-age=86400"})
+                    headers={"Cache-Control": "private, max-age=3600"})
 
 
 STATIC_DIR = Path(__file__).parent / "static"

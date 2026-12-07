@@ -140,7 +140,7 @@ class PrivateAccessMiddleware(BaseHTTPMiddleware):
             return resp
 
         # 8. Handle Role-Based Access for Admin paths
-        if path.startswith("/admin") or path.startswith("/api/admin"):
+        if path.startswith("/admin") or path.startswith("/api/admin") or path.startswith("/api/sync"):
             if session.get("role") != "admin":
                 if is_html_request:
                     body = "<h1>403 Forbidden</h1><p>Administrator privileges required.</p><a href='/'>Return to Movies</a>"
