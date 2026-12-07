@@ -215,7 +215,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   // Determine if activeCategory requires grid view
   const isFilteredCategory = Boolean(
-    activeCategory.category !== 'all' || activeCategory.genre
+    activeCategory.category !== 'all' || activeCategory.genre || activeCategory.series !== undefined
   );
   const isDiscoveryActive = viewMode === 'discovery' && !isFilteredCategory;
 
@@ -900,10 +900,12 @@ export const HomePage: React.FC<HomePageProps> = ({
 
     prevCategoryRef.current = activeCategory;
 
-    // When navigating to or clicking "All Titles", always restore the discovery homepage
+    // When navigating to or clicking "All Titles" on Home, restore the discovery homepage
     if (
-      (activeCategory.category === 'all' && !activeCategory.genre && (categoryChanged || hasResetToken)) ||
-      hasResetToken
+      activeCategory.category === 'all' &&
+      !activeCategory.genre &&
+      activeCategory.series === undefined &&
+      (categoryChanged || hasResetToken)
     ) {
       persistedHomeGridState = null;
       pendingRestoreScrollYRef.current = null;
@@ -921,21 +923,27 @@ export const HomePage: React.FC<HomePageProps> = ({
     if (isFilteredCategory) {
       setDedicatedCategoryGrid(null);
       setViewMode('grid');
-      // Set section title
-      if (activeCategory.genre) {
-        setGridTitle(`${activeCategory.genre} Collection`);
-      } else if (activeCategory.category === 'movies') {
-        setGridTitle('All Feature Films');
-      } else if (activeCategory.category === 'series') {
-        setGridTitle('All Web Series & TV Shows');
-      } else if (activeCategory.category === 'punjabi') {
-        setGridTitle('Punjabi Cinema');
+      const scopeSuffix =
+        activeCategory.series === 0
+          ? ' Movies'
+          : activeCategory.series === 1
+            ? ' Series'
+            : '';
+      // Set section title reflecting both Movies/Series scope and category/genre
+      if (activeCategory.category === 'punjabi') {
+        setGridTitle(scopeSuffix ? `Punjabi${scopeSuffix}` : 'Punjabi Movies & Series');
       } else if (activeCategory.category === 'hindi-dubbed') {
-        setGridTitle('Hindi Dubbed & Dual Audio');
+        setGridTitle(scopeSuffix ? `Hindi Dubbed${scopeSuffix}` : 'Hindi Dubbed & Dual Audio');
       } else if (activeCategory.category === 'hollywood') {
-        setGridTitle('Hollywood Cinema');
+        setGridTitle(scopeSuffix ? `Hollywood${scopeSuffix}` : 'Hollywood Movies & Series');
       } else if (activeCategory.category === 'animation') {
-        setGridTitle('Animation & Anime');
+        setGridTitle(scopeSuffix ? `Animation${scopeSuffix}` : 'Animation & Anime');
+      } else if (activeCategory.genre) {
+        setGridTitle(scopeSuffix ? `${activeCategory.genre}${scopeSuffix}` : `${activeCategory.genre} Collection`);
+      } else if (activeCategory.category === 'movies' || activeCategory.series === 0) {
+        setGridTitle('All Feature Films');
+      } else if (activeCategory.category === 'series' || activeCategory.series === 1) {
+        setGridTitle('All Web Series & TV Shows');
       } else {
         setGridTitle('Filtered Titles');
       }

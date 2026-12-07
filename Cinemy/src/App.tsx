@@ -159,17 +159,30 @@ export const AppContent: React.FC = () => {
     path === '/remote';
   const showCategoryBar = !isDetailPage && !isUtilityPage;
 
+  // Combine active top-nav scope (Home = all, Movies = series:0, Series = series:1)
+  // with the selected CategoryBar filter (Hindi Dubbed, Punjabi, Hollywood, Animation, Genre)
+  const moviesPageCategory: CategorySelection =
+    activeCategory.category === 'all' && !activeCategory.genre
+      ? { category: 'movies', series: 0, resetToken: activeCategory.resetToken }
+      : { ...activeCategory, series: 0 };
+
+  const seriesPageCategory: CategorySelection =
+    activeCategory.category === 'all' && !activeCategory.genre
+      ? { category: 'series', series: 1, resetToken: activeCategory.resetToken }
+      : { ...activeCategory, series: 1 };
+
+  const homePageCategory: CategorySelection = {
+    ...activeCategory,
+    series: undefined,
+  };
+
   return (
     <AppLayout
       activeCategory={activeCategory}
       onSelectCategory={(selection) => {
         setPlayerTarget(null);
         setActiveCategory(selection);
-        if (selection.category === 'all' && !selection.genre) {
-          if (path !== '/') {
-            navigate('/');
-          }
-        } else if (path !== '/' && path !== '/movies' && path !== '/series') {
+        if (path !== '/' && path !== '/movies' && path !== '/series') {
           navigate('/');
         }
       }}
@@ -258,8 +271,8 @@ export const AppContent: React.FC = () => {
 
       {path === '/movies' && (
         <HomePage
-          activeCategory={{ category: 'movies', series: 0 }}
-          onResetCategory={() => setActiveCategory({ category: 'all' })}
+          activeCategory={moviesPageCategory}
+          onResetCategory={() => setActiveCategory({ category: 'all', resetToken: Date.now() })}
           onSelectCategory={setActiveCategory}
           onPlayTarget={handleOpenPlayer}
         />
@@ -267,8 +280,8 @@ export const AppContent: React.FC = () => {
 
       {path === '/series' && (
         <HomePage
-          activeCategory={{ category: 'series', series: 1 }}
-          onResetCategory={() => setActiveCategory({ category: 'all' })}
+          activeCategory={seriesPageCategory}
+          onResetCategory={() => setActiveCategory({ category: 'all', resetToken: Date.now() })}
           onSelectCategory={setActiveCategory}
           onPlayTarget={handleOpenPlayer}
         />
@@ -277,8 +290,8 @@ export const AppContent: React.FC = () => {
       {/* Default / Home View */}
       {path === '/' && !isDetailPage && !isUtilityPage && (
         <HomePage
-          activeCategory={activeCategory}
-          onResetCategory={() => setActiveCategory({ category: 'all' })}
+          activeCategory={homePageCategory}
+          onResetCategory={() => setActiveCategory({ category: 'all', resetToken: Date.now() })}
           onSelectCategory={setActiveCategory}
           onPlayTarget={handleOpenPlayer}
         />

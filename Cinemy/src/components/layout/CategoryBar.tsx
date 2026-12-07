@@ -282,7 +282,7 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
   }, [focusedIndex, isDropdownOpen]);
 
   const isDropdownActive = Boolean(
-    selectedDropdownGenre && !activeSelection.series && !EXCLUDED_GENRES.has(selectedDropdownGenre.toLowerCase())
+    selectedDropdownGenre && !EXCLUDED_GENRES.has(selectedDropdownGenre.toLowerCase())
   );
   const displayGenreLabel =
     selectedDropdownGenre && !EXCLUDED_GENRES.has(selectedDropdownGenre.toLowerCase())
