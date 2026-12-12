@@ -22,7 +22,7 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-from config import SITE_MIRRORS
+from config import PRMOVIES_MIRRORS, YOMOVIES_MIRRORS
 from scraper.extract import parse_detail, parse_listing, parse_pagination, is_erotic_content, is_allowed_crawl_year
 from scraper.http import HttpClient
 from app.catalogue.quality import (
@@ -610,31 +610,19 @@ def upsert_yomovies_item(
     return False
 
 
-def sync_yomovies(
+def _sync_yomovies_family(
     base_time: int,
+    *,
+    target_bases: List[str],
+    log_prefix: str,
     pages: list[tuple[str, int]] | None = None,
-    base_url: str | None = None,
-    base_urls: list[str] | None = None,
     enrich_details: bool = True,
     force_refresh: bool = True,
 ) -> Dict[str, int]:
-    """Sync latest items from Yomovies & PRmovies mirrors into unified Yomovies catalogue."""
-    if base_urls:
-        target_bases = [b.rstrip("/") for b in base_urls if b]
-    elif base_url:
-        target_bases = [base_url.rstrip("/")]
-    else:
-        # Default to active PRMovies & YoMovies mirrors (same catalogue; either healthy mirror succeeds)
-        target_bases = []
-        for candidate in ["https://prmovies.style", "https://yomovies.irish", *SITE_MIRRORS]:
-            c_clean = candidate.strip().rstrip("/")
-            if c_clean and c_clean not in target_bases:
-                target_bases.append(c_clean)
-        target_bases = target_bases[:4]
-
+    """Shared ingestion pipeline for YoMovies and PRMovies mirror groups."""
     http = HttpClient(delay=0.1, cache_dir=".cache")
 
-    print(f"[sync-yomovies] Scraping latest items from mirrors: {', '.join(target_bases)}...", flush=True)
+    print(f"[{log_prefix}] Scraping latest items from mirrors: {', '.join(target_bases)}...", flush=True)
 
     urls_ordered: List[str] = []
     seen: set = set()
@@ -644,8 +632,10 @@ def sync_yomovies(
     page_one_priority_urls: set[str] = set()
 
     for current_base in target_bases:
-        print(f"[sync-yomovies] Checking mirror: {current_base}", flush=True)
+        print(f"[{log_prefix}] Checking mirror: {current_base}", flush=True)
+        mirror_had_cards = False
         for path, max_p in (pages or YOMOVIES_PAGES):
+            mirror_dead = False
             for p in range(1, max_p + 1):
                 if path == "/":
                     url = current_base if p == 1 else f"{current_base}/page/{p}/"
@@ -655,7 +645,10 @@ def sync_yomovies(
                     html = http.get(url, force=force_refresh)
                     cards = parse_listing(html, current_base)
                     if not cards:
+                        if path == "/" and p == 1:
+                            mirror_dead = True
                         break
+                    mirror_had_cards = True
                     new_in_page = 0
                     for c in cards:
                         if is_erotic_content(c) or not is_allowed_crawl_year(c):
@@ -692,14 +685,20 @@ def sync_yomovies(
                                 seen_slugs.add(slug)
                             urls_ordered.append(u)
                             new_in_page += 1
-                    print(f"[sync-yomovies] [{current_base} | {path} p.{p}] Found {len(cards)} items ({new_in_page} new)", flush=True)
+                    print(f"[{log_prefix}] [{current_base} | {path} p.{p}] Found {len(cards)} items ({new_in_page} new)", flush=True)
                     if p < max_p and not parse_pagination(html, current_base):
                         break
                 except Exception as e:
-                    print(f"[sync-yomovies] Error fetching {url}: {e}", flush=True)
+                    print(f"[{log_prefix}] Error fetching {url}: {e}", flush=True)
+                    if path == "/" and p == 1:
+                        mirror_dead = True
                     break
+            if mirror_dead:
+                break
+        if mirror_had_cards:
+            break
 
-    print(f"[sync-yomovies] Total unique URLs to ingest/refresh: {len(urls_ordered)}", flush=True)
+    print(f"[{log_prefix}] Total unique URLs to ingest/refresh: {len(urls_ordered)}", flush=True)
 
     db_paths = get_target_db_paths()
     conns = [sqlite3.connect(p, timeout=30) for p in db_paths]
@@ -734,7 +733,7 @@ def sync_yomovies(
         for conn in conns:
             conn.close()
         http.close()
-        print(f"[sync-yomovies] Catalogue import finished: {added} added, {updated} refreshed.", flush=True)
+        print(f"[{log_prefix}] Catalogue import finished: {added} added, {updated} refreshed.", flush=True)
         return {"added": added, "updated": updated, "total": len(urls_ordered)}
 
     rechecks_done = 0
@@ -822,7 +821,7 @@ def sync_yomovies(
                         info_genres.append(forced_genre)
                 info["genres"] = info_genres
 
-            # Preserves top-to-bottom sequence on Yomovies homepage:
+            # Preserves top-to-bottom sequence on homepage:
             # Earlier items on page 1 get higher updated_at timestamps
             recency_timestamp = base_time - idx
 
@@ -837,27 +836,27 @@ def sync_yomovies(
             outcome = last_status.get("outcome")
             if is_new_overall:
                 added += 1
-                print(f"[sync-yomovies] + ADDED: {info['title']} ({info.get('year')}) [{embs_count} embeds]", flush=True)
+                print(f"[{log_prefix}] + ADDED: {info['title']} ({info.get('year')}) [{embs_count} embeds]", flush=True)
             else:
                 updated += 1
                 if outcome == "quality_upgraded":
                     upgraded += 1
-                    print(f"[sync-yomovies] ^ UPGRADED: {info['title']} ({info.get('year')})", flush=True)
+                    print(f"[{log_prefix}] ^ UPGRADED: {info['title']} ({info.get('year')})", flush=True)
                 elif outcome == "playable_updated":
                     playable_replaced += 1
-                    print(f"[sync-yomovies] ~ REPLACED EMBED: {info['title']} ({info.get('year')})", flush=True)
+                    print(f"[{log_prefix}] ~ REPLACED EMBED: {info['title']} ({info.get('year')})", flush=True)
                 elif idx < 10:
-                    print(f"[sync-yomovies] ~ REFRESHED: {info['title']} ({info.get('year')})", flush=True)
+                    print(f"[{log_prefix}] ~ REFRESHED: {info['title']} ({info.get('year')})", flush=True)
 
         except Exception as e:
-            print(f"[sync-yomovies] Error ingesting {u}: {e}", flush=True)
+            print(f"[{log_prefix}] Error ingesting {u}: {e}", flush=True)
 
     for conn in conns:
         conn.close()
     http.close()
 
     print(
-        f"[sync-yomovies] Finished: {added} new titles added, {updated} refreshed "
+        f"[{log_prefix}] Finished: {added} new titles added, {updated} refreshed "
         f"({upgraded} quality upgrades, {playable_replaced} embed replacements, {rechecks_done} detail rechecks).",
         flush=True,
     )
@@ -869,6 +868,67 @@ def sync_yomovies(
         "rechecks": rechecks_done,
         "total": len(urls_ordered),
     }
+
+
+def sync_yomovies(
+    base_time: int,
+    pages: list[tuple[str, int]] | None = None,
+    base_url: str | None = None,
+    base_urls: list[str] | None = None,
+    enrich_details: bool = True,
+    force_refresh: bool = True,
+) -> Dict[str, int]:
+    """Sync latest items from YoMovies mirrors only (separate from PRMovies)."""
+    if base_urls:
+        target_bases = [b.rstrip("/") for b in base_urls if b]
+    elif base_url:
+        target_bases = [base_url.rstrip("/")]
+    else:
+        target_bases = []
+        for candidate in YOMOVIES_MIRRORS:
+            c_clean = candidate.strip().rstrip("/")
+            if c_clean and "prmovies." not in c_clean.lower() and c_clean not in target_bases:
+                target_bases.append(c_clean)
+        target_bases = target_bases[:4]
+
+    return _sync_yomovies_family(
+        base_time,
+        target_bases=target_bases,
+        log_prefix="sync-yomovies",
+        pages=pages,
+        enrich_details=enrich_details,
+        force_refresh=force_refresh,
+    )
+
+
+def sync_prmovies(
+    base_time: int,
+    pages: list[tuple[str, int]] | None = None,
+    base_url: str | None = None,
+    base_urls: list[str] | None = None,
+    enrich_details: bool = True,
+    force_refresh: bool = True,
+) -> Dict[str, int]:
+    """Sync latest items from PRMovies mirrors independently from YoMovies."""
+    if base_urls:
+        target_bases = [b.rstrip("/") for b in base_urls if b]
+    elif base_url:
+        target_bases = [base_url.rstrip("/")]
+    else:
+        target_bases = []
+        for candidate in PRMOVIES_MIRRORS:
+            c_clean = candidate.strip().rstrip("/")
+            if c_clean and c_clean not in target_bases:
+                target_bases.append(c_clean)
+
+    return _sync_yomovies_family(
+        base_time,
+        target_bases=target_bases,
+        log_prefix="sync-prmovies",
+        pages=pages,
+        enrich_details=enrich_details,
+        force_refresh=force_refresh,
+    )
 
 
 def sync_ask4movie(base_time: int) -> Dict[str, int]:
@@ -970,6 +1030,7 @@ def run_full_sync(*, notifier: Any = None) -> Dict[str, Any]:
 
     _SOURCE_LABELS = {
         "yomovies": "YoMovies",
+        "prmovies": "PRMovies",
         "moviesdrive": "MoviesDrive",
         "ask4movie": "Ask4Movies",
         "movies7": "Movies7",
@@ -978,6 +1039,7 @@ def run_full_sync(*, notifier: Any = None) -> Dict[str, Any]:
     }
     _SYNC_HANDLERS = {
         "yomovies": lambda: sync_yomovies(base_time),
+        "prmovies": lambda: sync_prmovies(base_time),
         "moviesdrive": lambda: sync_moviesdrive(base_time, pages_per_mirror=3),
         "ask4movie": lambda: sync_ask4movie(base_time),
         "movies7": lambda: sync_movies7(pages_per_category=5),
@@ -995,9 +1057,15 @@ def run_full_sync(*, notifier: Any = None) -> Dict[str, Any]:
     except Exception:
         pre_max_id = None
 
-    # Drive execution & reporting dynamically from every registered adapter in ADAPTERS
-    results_by_key: Dict[str, Dict[str, Any]] = {}
+    # Drive execution & reporting dynamically from ADAPTERS, running PRMovies independently from YoMovies
+    sync_order: List[str] = []
     for key in ADAPTERS.keys():
+        sync_order.append(key)
+        if key == "moviesdrive" and "prmovies" not in ADAPTERS:
+            sync_order.append("prmovies")
+
+    results_by_key: Dict[str, Dict[str, Any]] = {}
+    for key in sync_order:
         label = _SOURCE_LABELS.get(key, key.title())
         handler = _SYNC_HANDLERS.get(key)
         if handler is None:

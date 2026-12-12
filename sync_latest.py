@@ -26,7 +26,7 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-from app.sync import run_full_sync, sync_yomovies, sync_ask4movie
+from app.sync import run_full_sync, sync_yomovies, sync_prmovies, sync_ask4movie
 from app.adapters.movies7.sync import sync_movies7
 from app.adapters.dooflix.sync import sync_dooflix
 from app.adapters.flixmovie.sync import sync_flixmovie
@@ -172,7 +172,7 @@ def main():
         print(f"\n[YOMOVIES SYNC COMPLETE] Added: {res.get('added', 0)}, Refreshed: {res.get('updated', 0)}, Scanned: {res.get('total', 0)}")
     elif args.source == "prmovies":
         base_time = int(time.time())
-        res = sync_yomovies(base_time, base_urls=["https://prmovies.ventures"])
+        res = sync_prmovies(base_time)
         try:
             from app.api.routes_catalog import invalidate_catalog_cache, prewarm_catalog_cache
             invalidate_catalog_cache()

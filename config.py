@@ -2,15 +2,26 @@
 import os
 
 # --- upstream site (R3: list of mirrors, first healthy one wins) ---
-SITE_MIRRORS = [m.strip().rstrip("/") for m in os.getenv(
-    "SITE_MIRRORS",
-    "https://prmovies.style,https://yomovies.irish,https://prmovies.ventures,https://yomovies.com.im,https://yomovies.wine,https://yomovies.exchange,https://prmovies.mba,https://prmovies.technology"
+YOMOVIES_MIRRORS = [m.strip().rstrip("/") for m in os.getenv(
+    "YOMOVIES_MIRRORS",
+    "https://yomovies.irish,https://yomovies.com.im,https://yomovies.wine,https://yomovies.exchange"
 ).split(",") if m.strip()]
 
 PRMOVIES_MIRRORS = [m.strip().rstrip("/") for m in os.getenv(
     "PRMOVIES_MIRRORS",
-    "https://prmovies.style,https://prmovies.ventures,https://prmovies.mba,https://prmovies.technology"
+    "https://prmovies.institute,https://prmovies.style,https://prmovies.ventures,https://prmovies.mba,https://prmovies.technology"
 ).split(",") if m.strip()]
+
+SITE_MIRRORS = [m.strip().rstrip("/") for m in os.getenv(
+    "SITE_MIRRORS",
+    ",".join([*PRMOVIES_MIRRORS[:2], *YOMOVIES_MIRRORS, *PRMOVIES_MIRRORS[2:]])
+).split(",") if m.strip()]
+
+# Preserve any non-PRMovies mirrors passed via SITE_MIRRORS env var when YOMOVIES_MIRRORS wasn't overridden
+if not os.getenv("YOMOVIES_MIRRORS"):
+    for _m in SITE_MIRRORS:
+        if "prmovies." not in _m.lower() and _m not in YOMOVIES_MIRRORS:
+            YOMOVIES_MIRRORS.append(_m)
 
 # fallback only used if the page gives us no absolute embed URL
 DEFAULT_EMBED_HOST = os.getenv("DEFAULT_EMBED_HOST", "https://speedostream1.com")

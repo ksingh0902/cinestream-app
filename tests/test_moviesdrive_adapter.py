@@ -184,6 +184,7 @@ class TestMoviesDriveAdapter(unittest.TestCase):
 
         with (
             mock.patch.object(sync_mod, "sync_yomovies", side_effect=lambda *a, **kw: (order.append("yomovies"), {"added": 0, "updated": 0, "total": 0})[1]),
+            mock.patch.object(sync_mod, "sync_prmovies", side_effect=lambda *a, **kw: (order.append("prmovies"), {"added": 1, "updated": 0, "total": 1})[1]),
             mock.patch.object(sync_mod, "sync_moviesdrive", side_effect=lambda *a, **kw: (order.append("moviesdrive"), {"added": 2, "updated": 1, "skipped": 0, "total": 3})[1]),
             mock.patch.object(sync_mod, "sync_ask4movie", side_effect=lambda *a, **kw: (order.append("ask4movie"), {"added": 0, "updated": 0, "total": 0})[1]),
             mock.patch.object(sync_mod, "sync_movies7", side_effect=lambda *a, **kw: (order.append("movies7"), {"added": 0, "updated": 0, "skipped": 0, "total": 0})[1]),
@@ -193,8 +194,10 @@ class TestMoviesDriveAdapter(unittest.TestCase):
             summary = sync_mod.run_full_sync(notifier=fake_notifier)
 
         self.assertEqual(order[:2], ["yomovies", "moviesdrive"])
-        self.assertEqual(order, list(registry.ADAPTERS.keys()))
+        self.assertIn("prmovies", order)
+        self.assertEqual([k for k in order if k != "prmovies"], list(registry.ADAPTERS.keys()))
         self.assertEqual(summary["moviesdrive"]["added"], 2)
+        self.assertEqual(summary["prmovies"]["added"], 1)
 
     def test_04_never_extracts_year_as_tmdb_id_or_exposes_catalog_html_servers(self):
         from app.adapters.embed_helper import enrich_stream_servers

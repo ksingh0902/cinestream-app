@@ -31,6 +31,7 @@ class StreamResolver:
             candidates.append(default_candidate)
 
         referers = [
+            "https://prmovies.institute/",
             "https://prmovies.style/",
             "https://yomovies.irish/",
             "https://prmovies.ventures/",

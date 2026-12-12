@@ -177,6 +177,7 @@ class TestTelegramNotifications(unittest.TestCase):
         broken_notifier.send_sync_report.side_effect = RuntimeError("telegram exploded")
         with (
             mock.patch.object(sync_mod, "sync_yomovies", return_value={"added": 0, "updated": 0, "total": 0}),
+            mock.patch.object(sync_mod, "sync_prmovies", return_value={"added": 0, "updated": 0, "total": 0}),
             mock.patch.object(sync_mod, "sync_moviesdrive", return_value={"added": 0, "updated": 0, "skipped": 0, "total": 0}),
             mock.patch.object(sync_mod, "sync_ask4movie", return_value={"added": 1, "updated": 2, "total": 3}),
             mock.patch.object(sync_mod, "sync_movies7", return_value={"added": 0, "updated": 1, "skipped": 0, "total": 1}),
