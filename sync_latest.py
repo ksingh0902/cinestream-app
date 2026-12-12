@@ -245,6 +245,7 @@ def main():
                 catalogue_total=after.get("total"),
                 added_movies=added_movies,
                 added_series=added_series,
+                upgraded_titles=(res.get("upgraded_titles") if isinstance(res, dict) else None),
             )
             TelegramNotifier.from_env().send_sync_report(run_rep)
             NtfyNotifier.from_env().send_sync_report(run_rep)

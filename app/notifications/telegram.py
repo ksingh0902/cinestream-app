@@ -232,6 +232,11 @@ class TelegramNotifier:
                 for name in report.added_series:
                     lines.append(f"• {name}")
 
+        if report.upgraded_titles:
+            lines.extend(["", f"UPGRADED / UPDATED ({len(report.upgraded_titles)})", "━━━━━━━━━━━━━━━━━━━━"])
+            for name in report.upgraded_titles:
+                lines.append(f"• {name}")
+
         lines.extend(
             [
                 "",
@@ -315,7 +320,7 @@ class TelegramNotifier:
                 messages.append(cur)
 
         # Pack newly added movie & series names cleanly without cutting a title in half
-        if report.added_movies or report.added_series:
+        if report.added_movies or report.added_series or report.upgraded_titles:
             add_header = "🆕 NEWLY ADDED TO CINEMY\n━━━━━━━━━━━━━━━━━━━━"
             cur = add_header
             added_lines: List[str] = []
@@ -327,6 +332,11 @@ class TelegramNotifier:
                     added_lines.append("")
                 added_lines.append(f"📺 Series ({len(report.added_series)}):")
                 added_lines.extend(f"• {_redact_token(str(n), self.config.bot_token)}" for n in report.added_series)
+            if report.upgraded_titles:
+                if added_lines:
+                    added_lines.append("")
+                added_lines.append(f"🔄 UPGRADED / UPDATED ({len(report.upgraded_titles)}):")
+                added_lines.extend(f"• {_redact_token(str(n), self.config.bot_token)}" for n in report.upgraded_titles)
             for line in added_lines:
                 candidate = f"{cur}\n{line}"
                 if len(candidate) <= self.max_message_length:

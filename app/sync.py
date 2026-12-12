@@ -739,6 +739,7 @@ def _sync_yomovies_family(
     rechecks_done = 0
     upgraded = 0
     playable_replaced = 0
+    upgraded_titles: List[str] = []
 
     for idx, u in enumerate(urls_ordered):
         try:
@@ -839,6 +840,13 @@ def _sync_yomovies_family(
                 print(f"[{log_prefix}] + ADDED: {info['title']} ({info.get('year')}) [{embs_count} embeds]", flush=True)
             else:
                 updated += 1
+                if outcome in ("quality_upgraded", "playable_updated"):
+                    t_clean = str(info.get("title") or "").strip()
+                    y_clean = str(info.get("year") or "").strip()
+                    if t_clean:
+                        lbl = f"{t_clean} ({y_clean})" if (y_clean and y_clean not in t_clean) else t_clean
+                        if lbl not in upgraded_titles:
+                            upgraded_titles.append(lbl)
                 if outcome == "quality_upgraded":
                     upgraded += 1
                     print(f"[{log_prefix}] ^ UPGRADED: {info['title']} ({info.get('year')})", flush=True)
@@ -866,6 +874,7 @@ def _sync_yomovies_family(
         "upgraded": upgraded,
         "playable_replaced": playable_replaced,
         "rechecks": rechecks_done,
+        "upgraded_titles": upgraded_titles,
         "total": len(urls_ordered),
     }
 
@@ -1106,6 +1115,12 @@ def run_full_sync(*, notifier: Any = None) -> Dict[str, Any]:
     except Exception:
         pass
 
+    upgraded_titles: List[str] = []
+    for r in results_by_key.values():
+        for t in r.get("upgraded_titles") or []:
+            if t and t not in upgraded_titles:
+                upgraded_titles.append(t)
+
     finished_ts = int(time.time())
     duration = round(time.time() - start_time, 2)
     run_report = build_sync_run_report(
@@ -1115,6 +1130,7 @@ def run_full_sync(*, notifier: Any = None) -> Dict[str, Any]:
         catalogue_total=catalogue_total,
         added_movies=added_movies,
         added_series=added_series,
+        upgraded_titles=upgraded_titles,
     )
 
     summary = {

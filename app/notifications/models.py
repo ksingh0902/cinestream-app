@@ -56,6 +56,7 @@ class SyncRunReport:
     catalogue_total: Optional[int] = None
     added_movies: List[str] = field(default_factory=list)
     added_series: List[str] = field(default_factory=list)
+    upgraded_titles: List[str] = field(default_factory=list)
 
     @property
     def total_movies_added(self) -> int:
@@ -165,6 +166,7 @@ def build_sync_run_report(
     catalogue_total: Optional[int] = None,
     added_movies: Optional[Sequence[str]] = None,
     added_series: Optional[Sequence[str]] = None,
+    upgraded_titles: Optional[Sequence[str]] = None,
 ) -> SyncRunReport:
     source_list = list(sources)
     overall = compute_overall_status(source_list, fatal_error=fatal_error)
@@ -177,6 +179,16 @@ def build_sync_run_report(
             if w not in warnings:
                 warnings.append(w)
 
+    def _dedup_names(names: Optional[Sequence[str]]) -> List[str]:
+        seen: set[str] = set()
+        out: List[str] = []
+        for n in names or []:
+            s = str(n or "").strip()
+            if s and s.lower() not in seen:
+                seen.add(s.lower())
+                out.append(s)
+        return out
+
     return SyncRunReport(
         run_id=run_id or f"sync-{started_at}-{uuid.uuid4().hex[:6]}",
         started_at=started_at,
@@ -187,6 +199,7 @@ def build_sync_run_report(
         warnings=warnings,
         error_summary=fatal_error,
         catalogue_total=catalogue_total,
-        added_movies=list(added_movies or []),
-        added_series=list(added_series or []),
+        added_movies=_dedup_names(added_movies),
+        added_series=_dedup_names(added_series),
+        upgraded_titles=_dedup_names(upgraded_titles),
     )

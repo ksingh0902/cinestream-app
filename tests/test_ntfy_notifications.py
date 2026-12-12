@@ -17,6 +17,7 @@ from app.notifications import (
     SourceRunReport,
     SourceStatus,
     SyncRunReport,
+    build_sync_run_report,
 )
 
 
@@ -125,6 +126,27 @@ class TestNtfyNotifications(unittest.TestCase):
             self.assertIn(title, joined)
         self.assertIn("Overall Movies Added: 3", parts[-1])
         self.assertIn("Overall Series Added: 2", parts[-1])
+
+    def test_04_prmovies_upgraded_titles_and_dedup_in_ntfy_report(self):
+        rep = build_sync_run_report(
+            [
+                SourceRunReport(source="PRMovies", status=SourceStatus.SUCCESS, discovered=12, inserted=2, updated=1),
+            ],
+            started_at=1795831200,
+            finished_at=1795831260,
+            catalogue_total=18450,
+            added_movies=["Pyaade (2026)", "pyaade (2026)"],
+            added_series=["Panchayat (2026) Season 5", "Panchayat (2026) Season 5"],
+            upgraded_titles=["Sardaar Ji 3 (2025)", "sardaar ji 3 (2025)", "Adhura (2023)"],
+        )
+        notifier = NtfyNotifier(NtfyConfig(enabled=False))
+        formatted = notifier.format_sync_report(rep)
+        self.assertIn("PRMovies", formatted)
+        self.assertEqual(formatted.count("Pyaade (2026)"), 1)
+        self.assertEqual(formatted.count("Panchayat (2026) Season 5"), 1)
+        self.assertIn("UPGRADED / UPDATED (2)", formatted)
+        self.assertIn("• Sardaar Ji 3 (2025)", formatted)
+        self.assertIn("• Adhura (2023)", formatted)
 
 
 if __name__ == "__main__":
