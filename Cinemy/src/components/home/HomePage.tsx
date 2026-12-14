@@ -573,7 +573,12 @@ export const HomePage: React.FC<HomePageProps> = ({
       setSectionLoading((prev) => ({ ...prev, movies: true }));
       setSectionError((prev) => ({ ...prev, movies: null }));
       try {
-        const moviesRes = await getMovies({ per_page: INITIAL_PREVIEW_CATALOG_LIMIT, series: 0, sort: 'first_added' });
+        const dayIndex = Math.floor(Date.now() / 86_400_000);
+        const rotatingPage = (dayIndex % 5) + 1;
+        let moviesRes = await getMovies({ page: rotatingPage, per_page: INITIAL_PREVIEW_CATALOG_LIMIT, series: 0, sort: 'recent' });
+        if ((!moviesRes.items || moviesRes.items.length === 0) && rotatingPage !== 1) {
+          moviesRes = await getMovies({ page: 1, per_page: INITIAL_PREVIEW_CATALOG_LIMIT, series: 0, sort: 'recent' });
+        }
         if (discoverySeqRef.current !== seq) return;
         rawMoviesRef.current = moviesRes.items || [];
         setSectionLoaded((prev) => ({ ...prev, movies: true }));
@@ -598,7 +603,12 @@ export const HomePage: React.FC<HomePageProps> = ({
       setSectionLoading((prev) => ({ ...prev, series: true }));
       setSectionError((prev) => ({ ...prev, series: null }));
       try {
-        const seriesRes = await getMovies({ per_page: INITIAL_PREVIEW_CATALOG_LIMIT, series: 1, sort: 'first_added' });
+        const dayIndex = Math.floor(Date.now() / 86_400_000);
+        const rotatingPage = ((dayIndex + 2) % 5) + 1;
+        let seriesRes = await getMovies({ page: rotatingPage, per_page: INITIAL_PREVIEW_CATALOG_LIMIT, series: 1, sort: 'recent' });
+        if ((!seriesRes.items || seriesRes.items.length === 0) && rotatingPage !== 1) {
+          seriesRes = await getMovies({ page: 1, per_page: INITIAL_PREVIEW_CATALOG_LIMIT, series: 1, sort: 'recent' });
+        }
         if (discoverySeqRef.current !== seq) return;
         rawSeriesRef.current = seriesRes.items || [];
         setSectionLoaded((prev) => ({ ...prev, series: true }));

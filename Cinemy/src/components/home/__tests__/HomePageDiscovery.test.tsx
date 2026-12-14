@@ -497,7 +497,7 @@ describe('Progressive Home Lazy Loading (IntersectionObserver)', () => {
       expect(screen.getByText('Sample Movie')).toBeDefined();
     });
     expect(mockGetMovies).toHaveBeenCalledTimes(1);
-    expect(mockGetMovies).toHaveBeenCalledWith({ per_page: 36, series: 0, sort: 'first_added' });
+    expect(mockGetMovies).toHaveBeenCalledWith({ page: expect.any(Number), per_page: 36, series: 0, sort: 'recent' });
   });
 
   it('3. Failed lazy section shows Retry without blocking other lazy sections', async () => {
