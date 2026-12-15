@@ -374,26 +374,6 @@ def stream(
                             break
                 except Exception:
                     pass
-            elif source == "dooflix" and row["servers_json"]:
-                try:
-                    for srv in json.loads(row["servers_json"]):
-                        if not isinstance(srv, dict) or not srv.get("url"):
-                            continue
-                        u = str(srv["url"])
-                        if any(bad in u.lower() for bad in ("watchkar.com", "cluster.dooflix.live")):
-                            continue
-                        u = re.sub(r"([?&]season=)\d+", rf"\g<1>{s_num}", u)
-                        u = re.sub(r"([?&]s=)\d+", rf"\g<1>{s_num}", u)
-                        u = re.sub(r"([?&]episode=)\d+", rf"\g<1>{e_num}", u)
-                        u = re.sub(r"([?&]e=)\d+", rf"\g<1>{e_num}", u)
-                        u = re.sub(r"(/tv/\d+/)\d+/\d+", rf"\g<1>{s_num}/{e_num}", u)
-                        source_servers.append({
-                            "label": srv.get("label") or "DooFlix",
-                            "url": u,
-                            "kind": "hls" if ".m3u8" in u.lower() else "iframe",
-                        })
-                except Exception:
-                    pass
 
             if source_servers:
                 seen_urls = {s["url"] for s in source_servers}

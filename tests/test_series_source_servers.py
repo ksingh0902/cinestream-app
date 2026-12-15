@@ -92,9 +92,8 @@ class TestSeriesSourceServers(unittest.TestCase):
         ):
             res = rs.stream(8816, season=1, episode=2)
 
-        self.assertEqual(res["url"], "https://player.autoembed.cc/embed/tv/525/1/2")
-        self.assertTrue(all("watchkar.com" not in s["url"] for s in res["servers"]))
-        self.assertEqual(len(res["servers"]), 2)
+        self.assertEqual(res["url"], "https://embed.vidsrc.si/embed/tv/284753/1/2")
+        self.assertEqual(len(res["servers"]), 1)
 
 
 if __name__ == "__main__":
