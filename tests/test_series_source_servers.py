@@ -56,7 +56,7 @@ class TestSeriesSourceServers(unittest.TestCase):
             res = rs.stream(525, season=1, episode=1)
 
         self.assertEqual(res["kind"], "hls")
-        self.assertEqual(res["url"], "https://cdn.example.com/ep1.m3u8")
+        self.assertEqual(res["url"], "/proxy/hls?u=https%3A%2F%2Fcdn.example.com%2Fep1.m3u8")
         self.assertEqual(res["servers"][0]["label"], "YM (Hindi / Original)")
         self.assertEqual(len(res["servers"]), 2)
 

@@ -7,6 +7,7 @@ import re
 import sqlite3
 import time
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -366,9 +367,11 @@ def stream(
                             continue
                         resolved = adapter._resolver.resolve(emb.get("code", ""), emb.get("url"))
                         if resolved and resolved.get("hls"):
+                            raw_hls = resolved["hls"]
+                            proxied_hls = raw_hls if raw_hls.startswith("/proxy/") else f"/proxy/hls?u={quote(raw_hls, safe='')}"
                             source_servers.append({
                                 "label": "YM (Hindi / Original)",
-                                "url": resolved["hls"],
+                                "url": proxied_hls,
                                 "kind": "hls",
                             })
                             break
