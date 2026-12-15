@@ -57,7 +57,7 @@ class TestSeriesSourceServers(unittest.TestCase):
 
         self.assertEqual(res["kind"], "hls")
         self.assertEqual(res["url"], "https://cdn.example.com/ep1.m3u8")
-        self.assertEqual(res["servers"][0]["label"], "YoMovies (Hindi / Original)")
+        self.assertEqual(res["servers"][0]["label"], "YM (Hindi / Original)")
         self.assertEqual(len(res["servers"]), 2)
 
     def test_dooflix_series_episode_includes_rewritten_dooflix_servers(self):

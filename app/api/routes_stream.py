@@ -367,7 +367,7 @@ def stream(
                         resolved = adapter._resolver.resolve(emb.get("code", ""), emb.get("url"))
                         if resolved and resolved.get("hls"):
                             source_servers.append({
-                                "label": "YoMovies (Hindi / Original)",
+                                "label": "YM (Hindi / Original)",
                                 "url": resolved["hls"],
                                 "kind": "hls",
                             })

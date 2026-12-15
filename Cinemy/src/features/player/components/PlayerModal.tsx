@@ -2705,12 +2705,12 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   };
 
   const getSourceLabel = (source?: string) => {
-    if (source === 'moviesdrive') return '📀 MoviesDrive';
-    if (source === 'flixmovie') return '🎞️ FlixMovie';
-    if (source === 'ask4movie') return '🍿 Ask4Movies';
-    if (source === 'dooflix') return '▶️ DooFlix';
-    if (source === 'movies7') return '⚡ 7';
-    return '🎬 YoMovies';
+    if (source === 'moviesdrive') return '📀 MD';
+    if (source === 'flixmovie') return '🎞️ FM';
+    if (source === 'ask4movie') return '🍿 ASK';
+    if (source === 'dooflix') return '▶️ DF';
+    if (source === 'movies7') return '⚡ M7';
+    return '🎬 YM';
   };
 
   const getEditionLabel = (ed?: string) => {
