@@ -13,6 +13,7 @@ export interface StreamServer {
   label: string;
   url: string;
   kind: 'hls' | 'iframe';
+  is_external_fallback?: boolean;
 }
 
 export interface StreamInfo {
@@ -26,6 +27,8 @@ export interface StreamInfo {
   movie_id?: number;
   season?: number | null;
   episode?: number | null;
+  source_available?: boolean;
+  external_fallback?: boolean;
 }
 
 export interface PlaybackTarget {

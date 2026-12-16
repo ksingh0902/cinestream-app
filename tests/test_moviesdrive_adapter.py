@@ -166,15 +166,15 @@ class TestMoviesDriveAdapter(unittest.TestCase):
                 r1 = sync_moviesdrive(base_time=1796000000, pages_per_mirror=1, db_paths=[db_path], session=sess)
                 r2 = sync_moviesdrive(base_time=1796000100, pages_per_mirror=1, db_paths=[db_path], session=sess)
 
-            self.assertEqual(r1["added"], 1)
-            self.assertEqual(r1["skipped"], 1)
+            self.assertEqual(r1["added"], 2)
+            self.assertEqual(r1["skipped"], 0)
             self.assertEqual(r2["added"], 0)
-            self.assertEqual(r2["updated"], 1)
+            self.assertEqual(r2["updated"], 2)
 
             conn = sqlite3.connect(db_path)
             rows = conn.execute("SELECT source, title, year, imdb, quality, is_hindi_dubbed FROM movies").fetchall()
             conn.close()
-            self.assertEqual(len(rows), 1)
+            self.assertEqual(len(rows), 2)
             self.assertEqual(rows[0], ("moviesdrive", "Gunmaaster G9", "2026", "tt37539573", "CAM", 1))
 
     def test_03_run_full_sync_checks_moviesdrive_immediately_after_yomovies(self):
@@ -195,7 +195,7 @@ class TestMoviesDriveAdapter(unittest.TestCase):
 
         self.assertEqual(order[:2], ["yomovies", "moviesdrive"])
         self.assertIn("prmovies", order)
-        self.assertEqual([k for k in order if k != "prmovies"], list(registry.ADAPTERS.keys()))
+        self.assertEqual(order, list(registry.ADAPTERS.keys()))
         self.assertEqual(summary["moviesdrive"]["added"], 2)
         self.assertEqual(summary["prmovies"]["added"], 1)
 

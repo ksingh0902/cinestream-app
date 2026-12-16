@@ -507,8 +507,30 @@ def _group_ordered_editions(items: list[dict]) -> list[dict]:
             ordered_keys.append(key)
             groups[key] = []
         groups[key].append(item)
-    grouped = []
+
+    # Merge sparse records (missing both year and audio_edition) into a richer
+    # matching (norm_title, is_series) group so they don't appear as duplicates.
+    rich_by_title: dict[tuple[str, int], tuple[str, str, str]] = {}
     for key in ordered_keys:
+        if key[0].startswith("id:"):
+            continue
+        if key[1] or key[2] != "unknown":
+            is_ser = 1 if groups[key][0].get("is_series") else 0
+            rich_by_title.setdefault((key[0], is_ser), key)
+
+    merged_keys: list[tuple[str, str, str]] = []
+    for key in ordered_keys:
+        if not key[0].startswith("id:") and not key[1] and key[2] == "unknown":
+            is_ser = 1 if groups[key][0].get("is_series") else 0
+            target = rich_by_title.get((key[0], is_ser))
+            if target is not None and target != key:
+                groups[target].extend(groups[key])
+                del groups[key]
+                continue
+        merged_keys.append(key)
+
+    grouped = []
+    for key in merged_keys:
         candidates = groups[key]
         edition = key[2]
         candidates.sort(key=lambda row: (_source_priority(row.get("source"), edition), -(row.get("updated_at") or 0), row.get("id") or 0))

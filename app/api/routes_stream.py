@@ -348,7 +348,7 @@ def stream(
             )
             source_servers: list[dict] = []
 
-            if source == "yomovies":
+            if source in ("yomovies", "prmovies"):
                 try:
                     ep_embeds = []
                     if e_num == 1 and row["embeds"]:
@@ -362,6 +362,7 @@ def stream(
                             ep_embeds = parse_detail(ep_html, eps[e_num - 1]).get("embeds") or []
                         elif e_num == 1:
                             ep_embeds = d_info.get("embeds") or []
+                    src_tag = "PR" if source == "prmovies" else "YM"
                     for emb in ep_embeds:
                         if not isinstance(emb, dict):
                             continue
@@ -370,9 +371,10 @@ def stream(
                             raw_hls = resolved["hls"]
                             proxied_hls = raw_hls if raw_hls.startswith("/proxy/") else f"/proxy/hls?u={quote(raw_hls, safe='')}"
                             source_servers.append({
-                                "label": "YM (Hindi / Original)",
+                                "label": f"{src_tag} (Hindi / Original)",
                                 "url": proxied_hls,
                                 "kind": "hls",
+                                "is_external_fallback": False,
                             })
                             break
                 except Exception:
@@ -380,9 +382,23 @@ def stream(
 
             if source_servers:
                 seen_urls = {s["url"] for s in source_servers}
-                merged_servers = list(source_servers) + [s for s in servers if s.get("url") not in seen_urls]
-                servers = merged_servers
+                fallback_servers = [
+                    {**s, "label": f"External Fallback ({s.get('label', 'Stream')})", "is_external_fallback": True}
+                    for s in servers
+                    if s.get("url") not in seen_urls
+                ]
+                servers = list(source_servers) + fallback_servers
                 main_url = servers[0]["url"]
+                has_native_ep = True
+                is_ext_fallback = False
+            else:
+                servers = [
+                    {**s, "label": f"External Fallback ({s.get('label', 'Stream')})", "is_external_fallback": True}
+                    for s in servers
+                ]
+                main_url = servers[0]["url"] if servers else main_url
+                has_native_ep = False
+                is_ext_fallback = bool(servers)
 
             res_kind = servers[0].get("kind", "iframe") if servers else "hls"
             res = {
@@ -396,6 +412,8 @@ def stream(
                 "movie_id": movie_id,
                 "season": s_num,
                 "episode": e_num,
+                "source_available": has_native_ep,
+                "external_fallback": is_ext_fallback,
             }
             _EPISODE_STREAM_CACHE[ep_cache_key] = (time.time() + 3600, res)
             return res
@@ -498,50 +516,9 @@ def stream(
         re.search(r"\b(?:season|episode|s\d{1,2}e\d{1,3})\b", row["title"] or "", re.I)
     )
 
-    # Special handling for DooFlix: resolve Indian titles via Yomovies HLS, and Hollywood via multi-server iframe
+    # DooFlix: resolve strictly from its own record / TMDB ID (never proxy through YoMovies)
     if source == "dooflix":
         sid = str(row["source_id"] or "")
-        ym_row = None
-
-        if not sid.startswith("tt"):
-            m_id = re.search(r"(\d+)$", sid)
-            with get_db_connection() as conn:
-                conn.row_factory = sqlite3.Row
-                if m_id:
-                    ym_id = int(m_id.group(1))
-                    ym_row = conn.execute("SELECT * FROM movies WHERE id = ? AND source = 'yomovies'", (ym_id,)).fetchone()
-                if not ym_row:
-                    ym_row = conn.execute("SELECT * FROM movies WHERE title = ? AND source = 'yomovies'", (row["title"],)).fetchone()
-                if not ym_row:
-                    clean_t = re.sub(r"\s*\(\d{4}\).*", "", row["title"] or "").strip()
-                    if clean_t and len(clean_t) > 3:
-                        ym_row = conn.execute("SELECT * FROM movies WHERE source = 'yomovies' AND title LIKE ? LIMIT 1", (f"{clean_t}%",)).fetchone()
-
-        if ym_row:
-            ym_adapter = registry.get("yomovies")
-            ym_detail = ym_row["detail_url"] or ym_row["url"]
-            try:
-                info = ym_adapter.resolve_stream(ym_detail)
-                if info and info.url:
-                    now = int(time.time())
-                    _persist_catalog_update(
-                        "UPDATE movies SET player_url=?, player_kind=?, servers_json=?, resolved_at=? WHERE id=?",
-                        (info.url, info.kind, json.dumps(info.servers), now, movie_id),
-                    )
-                    return {
-                        "kind": info.kind,
-                        "url": info.url,
-                        "servers": info.servers,
-                        "headers": info.headers,
-                        "cached": False,
-                        "type": info.kind,
-                        "play": info.url,
-                        "movie_id": movie_id,
-                    }
-            except Exception:
-                pass
-
-        # If no Yomovies match or resolution failed: resolve Hollywood / Western titles via TMDB
         if not tmdb_id and sid.startswith("tt"):
             tmdb_id = _find_tmdb_by_imdb(sid)
             if tmdb_id:

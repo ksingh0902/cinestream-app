@@ -150,7 +150,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   // Read saved See All grid state without mutating during render (React 18 StrictMode safe)
   const restoredGrid =
     persistedHomeGridState &&
-    persistedHomeGridState.resetToken === activeCategory.resetToken
+      persistedHomeGridState.resetToken === activeCategory.resetToken
       ? persistedHomeGridState
       : null;
 
@@ -264,7 +264,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           return p;
         });
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       active = false;
     };
@@ -803,18 +803,18 @@ export const HomePage: React.FC<HomePageProps> = ({
           const res =
             dedicatedCategoryGrid === 'korean'
               ? await getKoreanDiscovery({
-                  limit: CATEGORY_DISCOVERY_PAGE_SIZE,
-                  page: pageToFetch,
-                  series: seriesOpt,
-                  sort: dedicatedSortFilter,
-                })
+                limit: CATEGORY_DISCOVERY_PAGE_SIZE,
+                page: pageToFetch,
+                series: seriesOpt,
+                sort: dedicatedSortFilter,
+              })
               : await getAnimationDiscovery({
-                  limit: CATEGORY_DISCOVERY_PAGE_SIZE,
-                  page: pageToFetch,
-                  series: seriesOpt,
-                  subcategory: dedicatedSubcategoryFilter || undefined,
-                  sort: dedicatedSortFilter,
-                });
+                limit: CATEGORY_DISCOVERY_PAGE_SIZE,
+                page: pageToFetch,
+                series: seriesOpt,
+                subcategory: dedicatedSubcategoryFilter || undefined,
+                sort: dedicatedSortFilter,
+              });
 
           const newItems = res.items || [];
           if (append) {
@@ -837,10 +837,10 @@ export const HomePage: React.FC<HomePageProps> = ({
           activeCategory.series !== undefined
             ? activeCategory.series
             : activeCategory.category === 'movies'
-            ? 0
-            : activeCategory.category === 'series'
-            ? 1
-            : undefined;
+              ? 0
+              : activeCategory.category === 'series'
+                ? 1
+                : undefined;
 
         const effectiveGenre = filters.genre || activeCategory.genre;
         const effectiveSort = (filters.sort as any) || 'first_added';

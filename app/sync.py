@@ -232,20 +232,21 @@ def _find_existing_yomovies_row(
     title: Optional[str] = None,
     year: Optional[str] = None,
     is_series: int = 0,
+    source_name: str = "yomovies",
 ) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
     """
-    Look up an existing YoMovies row strictly within source='yomovies':
-      1. Exact match by url, detail_url, slug, or (source='yomovies', source_id=slug)
+    Look up an existing row strictly within source=source_name:
+      1. Exact match by url, detail_url, slug, or (source=source_name, source_id=slug)
       2. Conservative canonical match (same base title, exact year, is_series, season, sequel)
-         to catch YoMovies '-2' / '-3' reposts without merging different movies/sequels/seasons.
+         to catch '-2' / '-3' reposts without merging different sources/movies/sequels/seasons.
     Returns (row_dict, match_kind) where match_kind is 'exact', 'canonical', or None.
     """
     prev_factory = conn.row_factory
     conn.row_factory = sqlite3.Row
     try:
         r = conn.execute(
-            "SELECT * FROM movies WHERE (url=? OR detail_url=? OR slug=? OR (source='yomovies' AND source_id=?)) AND COALESCE(source, 'yomovies')='yomovies' LIMIT 1",
-            (url, url, slug, slug),
+            "SELECT * FROM movies WHERE (url=? OR detail_url=? OR slug=? OR (source=? AND source_id=?)) AND COALESCE(source, 'yomovies')=? LIMIT 1",
+            (url, url, slug, source_name, slug, source_name),
         ).fetchone()
         if r:
             return dict(r), "exact"
@@ -261,14 +262,14 @@ def _find_existing_yomovies_row(
         candidates = conn.execute(
             """
             SELECT * FROM movies
-            WHERE COALESCE(source, 'yomovies') = 'yomovies'
+            WHERE COALESCE(source, 'yomovies') = ?
               AND COALESCE(is_series, 0) = ?
               AND (year = ? OR title LIKE ?)
               AND LOWER(title) LIKE ?
             ORDER BY COALESCE(first_added_at, updated_at, id) ASC, id ASC
             LIMIT 40
             """,
-            (is_s, exact_year, f"%{exact_year}%", f"%{first_token}%"),
+            (source_name, is_s, exact_year, f"%{exact_year}%", f"%{first_token}%"),
         ).fetchall()
         for cand in candidates:
             cand_dict = dict(cand)
@@ -337,6 +338,7 @@ def upsert_yomovies_item(
     updated_at: int,
     *,
     status_out: Optional[Dict[str, Any]] = None,
+    source_name: str = "yomovies",
 ) -> bool:
     """
     Upsert a YoMovies media dictionary into the database with conservative canonical matching,
@@ -357,7 +359,8 @@ def upsert_yomovies_item(
         return False
 
     url = m.get("url") or ""
-    slug = (url.rstrip("/").rsplit("/", 1)[-1] or None) if url else None
+    raw_slug = (url.rstrip("/").rsplit("/", 1)[-1] or None) if url else None
+    slug = raw_slug if (source_name == "yomovies" or not raw_slug) else f"{source_name}-{raw_slug}"
     genres = m.get("genres") or []
     if isinstance(genres, str):
         try:
@@ -414,7 +417,7 @@ def upsert_yomovies_item(
 
     # Look up existing YoMovies row strictly within source='yomovies' (exact first, then conservative canonical)
     existing, match_kind = _find_existing_yomovies_row(
-        conn, url=url, slug=slug, title=title, year=year, is_series=is_series
+        conn, url=url, slug=slug, title=title, year=year, is_series=is_series, source_name=source_name
     )
     is_new = existing is None
 
@@ -441,7 +444,7 @@ def upsert_yomovies_item(
             "embeds": json.dumps(embeds),
             "downloads": json.dumps(downloads),
             "updated_at": updated_at,
-            "source": "yomovies",
+            "source": source_name,
             "source_id": slug or "",
             "poster_url": poster,
             "rating": rating,
@@ -618,6 +621,7 @@ def _sync_yomovies_family(
     pages: list[tuple[str, int]] | None = None,
     enrich_details: bool = True,
     force_refresh: bool = True,
+    source_name: str = "yomovies",
 ) -> Dict[str, int]:
     """Shared ingestion pipeline for YoMovies and PRMovies mirror groups."""
     http = HttpClient(delay=0.1, cache_dir=".cache")
@@ -724,7 +728,7 @@ def _sync_yomovies_family(
             info["genres"] = genres
             is_new_overall = False
             for conn in conns:
-                if upsert_yomovies_item(conn, info, base_time - idx):
+                if upsert_yomovies_item(conn, info, base_time - idx, source_name=source_name):
                     is_new_overall = True
             if is_new_overall:
                 added += 1
@@ -756,6 +760,7 @@ def _sync_yomovies_family(
                     title=listing_card.get("title"),
                     year=listing_card.get("year"),
                     is_series=int(listing_card.get("is_series") or 0),
+                    source_name=source_name,
                 )
                 if found_row:
                     existing_row = found_row
@@ -829,7 +834,7 @@ def _sync_yomovies_family(
             is_new_overall = False
             last_status: Dict[str, Any] = {}
             for conn in conns:
-                was_new = upsert_yomovies_item(conn, info, recency_timestamp, status_out=last_status)
+                was_new = upsert_yomovies_item(conn, info, recency_timestamp, status_out=last_status, source_name=source_name)
                 if was_new:
                     is_new_overall = True
 
@@ -937,6 +942,7 @@ def sync_prmovies(
         pages=pages,
         enrich_details=enrich_details,
         force_refresh=force_refresh,
+        source_name="prmovies",
     )
 
 

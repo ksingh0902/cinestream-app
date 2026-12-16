@@ -303,7 +303,7 @@ export const SeriesDetailPage: React.FC<SeriesDetailPageProps> = ({ seriesId, on
                   </>
                 ) : (
                   <>
-                    <Play size={16} strokeWidth={1.5} fill="currentColor" style={{ verticalAlign: "middle", marginRight: 6 }} /> Play Series
+                    <Play size={16} strokeWidth={1.5} fill="currentColor" style={{ verticalAlign: "middle", marginRight: 6 }} /> Play
                   </>
                 )}
               </button>

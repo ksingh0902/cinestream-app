@@ -62,10 +62,6 @@ def sync_dooflix(
 
     if candidates:
         from dooflix_scraper import collect_movies, upsert_database, Movie
-        try:
-            from app.api.routes_catalog import is_movie_available_on_primary_sources
-        except Exception:
-            is_movie_available_on_primary_sources = None
 
         all_movies: List[Movie] = []
         for cfile in candidates:
@@ -81,9 +77,6 @@ def sync_dooflix(
                             continue
                     except Exception:
                         pass
-                    if is_movie_available_on_primary_sources and is_movie_available_on_primary_sources(m.title, m.year):
-                        skipped += 1
-                        continue
                     all_movies.append(m)
             except Exception as exc:
                 logger.warning("Error reading candidate %s: %s", cfile, exc)

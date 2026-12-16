@@ -133,14 +133,6 @@ def sync_movies7(pages_per_category: int = 5) -> dict:
             except Exception:
                 pass
 
-            try:
-                from ...api.routes_catalog import is_movie_available_on_primary_sources
-                if is_movie_available_on_primary_sources(it.title, it.year):
-                    skipped += 1
-                    continue
-            except Exception:
-                pass
-
             exists = False
             for c in connections:
                 r = c.execute("SELECT id FROM movies WHERE source=? AND source_id=?", (it.source, it.source_id)).fetchone()

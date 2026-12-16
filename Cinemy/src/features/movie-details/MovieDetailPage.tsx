@@ -242,7 +242,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({ movieId, onPla
                   </>
                 ) : (
                   <>
-                    <Play size={16} strokeWidth={1.5} fill="currentColor" style={{ verticalAlign: "middle", marginRight: 6 }} /> Play Movie
+                    <Play size={16} strokeWidth={1.5} fill="currentColor" style={{ verticalAlign: "middle", marginRight: 6 }} /> Play
                   </>
                 )}
               </button>

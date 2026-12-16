@@ -284,7 +284,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
   // Active server info
   const activeServer: StreamServer | null =
-    streamInfo && streamInfo.servers && streamInfo.servers.length > activeServerIndex
+    streamInfo && streamInfo.servers && activeServerIndex >= 0 && streamInfo.servers.length > activeServerIndex
       ? streamInfo.servers[activeServerIndex]
       : null;
 
@@ -1159,14 +1159,23 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         setShowRetryBtn(false);
         streamInfoRef.current = info;
         setStreamInfo(info);
-        setActiveServerIndex(0);
         setIsResolving(false);
         isNextEpTransitioningRef.current = false;
         setIsNextEpLoading(false);
 
-        if (info.servers && info.servers.length > 0) {
+        const isExternalFallbackOnly =
+          info.external_fallback === true ||
+          info.source_available === false ||
+          (Boolean(info.servers?.length) && info.servers.every((s) => Boolean(s.is_external_fallback)));
+
+        if (info.servers && info.servers.length > 0 && isExternalFallbackOnly) {
+          setActiveServerIndex(-1);
+          setStatusNotice('Selected source does not have this episode. Choose an External Fallback server above to play.');
+        } else if (info.servers && info.servers.length > 0) {
+          setActiveServerIndex(0);
           startWatchdogRef.current(0);
         } else {
+          setActiveServerIndex(-1);
           setNextEpPopup(null);
           setResolveError('No playable stream available for this title across verified sources.');
           setShowRetryBtn(true);
@@ -2025,6 +2034,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
       const nextSrv = streamInfo.servers[index];
       setActiveServerIndex(index);
+      setStatusNotice(null);
 
       if (curWatchTime > 3) {
         if (nextSrv.kind === 'iframe') {
@@ -2696,6 +2706,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const getSourceBadge = (source?: string) => {
     const s = (source || '').toLowerCase();
     if (!s || s.includes('yomovies') || s === 'ym') return null;
+    if (s.includes('prmovies') || s === 'pr') return <span className="src-badge pr">🎬 pr</span>;
     if (s.includes('moviesdrive') || s === 'md') return <span className="src-badge md">📀 md</span>;
     if (s.includes('flixmovie') || s === 'fm') return <span className="src-badge fm">🎞️ fm</span>;
     if (s.includes('ask')) return <span className="src-badge ask">🍿 ask</span>;
@@ -2705,6 +2716,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   };
 
   const getSourceLabel = (source?: string) => {
+    if (source === 'prmovies') return '🎬 PR';
     if (source === 'moviesdrive') return '📀 MD';
     if (source === 'flixmovie') return '🎞️ FM';
     if (source === 'ask4movie') return '🍿 ASK';

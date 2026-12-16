@@ -336,15 +336,18 @@ def search_titles(q: str = "", limit: int = 10):
         f"ELSE 2 END, "
         f"CAST(year AS INT) DESC, id DESC"
     )
-    requested_limit = min(limit, 50)
-    rank_params = sq_params + [f"{q_str}%", f"%{q_str}%", requested_limit + 1]
+    requested_limit = min(max(1, limit), 50)
+    candidate_limit = min(400, max(64, requested_limit * 8))
+    rank_params = sq_params + [f"{q_str}%", f"%{q_str}%", candidate_limit]
     rows = c.execute(
-        f"SELECT id, title, year, poster, quality, imdb, is_series, source {sql_base} "
+        f"SELECT id, title, year, poster, quality, imdb, is_series, source, genres, is_hindi_dubbed {sql_base} "
         f"ORDER BY {order_clause} LIMIT ?",
         rank_params
     ).fetchall()
-    has_more = len(rows) > requested_limit
-    items = [dict(r) for r in rows[:requested_limit]]
+    from app.api.routes_catalog import _group_ordered_editions
+    deduped = _group_ordered_editions([dict(r) for r in rows])
+    has_more = len(deduped) > requested_limit
+    items = deduped[:requested_limit]
     return {"total": len(items), "has_more": has_more, "items": items}
 
 

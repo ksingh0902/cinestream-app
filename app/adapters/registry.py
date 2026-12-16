@@ -6,9 +6,10 @@ from .dooflix import adapter as dooflix
 from .flixmovie import adapter as flixmovie
 from .movies7 import adapter as movies7
 from .moviesdrive import adapter as moviesdrive
+from .prmovies import adapter as prmovies
 from .yomovies import adapter as yomovies          # EXISTING — wrap only
 
-ADAPTERS: dict[str, SourceAdapter] = {a.key: a for a in (yomovies, moviesdrive, ask4movie, dooflix, movies7, flixmovie)}
+ADAPTERS: dict[str, SourceAdapter] = {a.key: a for a in (yomovies, moviesdrive, prmovies, ask4movie, dooflix, movies7, flixmovie)}
 
 
 def get(key: str) -> SourceAdapter | None:
