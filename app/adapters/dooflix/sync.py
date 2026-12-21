@@ -71,12 +71,13 @@ def sync_dooflix(
                 parsed = collect_movies(payload, f"file://{cfile.name}")
                 for m in parsed:
                     try:
-                        from scraper.extract import is_allowed_crawl_year, is_erotic_content
-                        if not is_allowed_crawl_year(m.year, m.title) or is_erotic_content({"title": m.title}):
+                        from scraper.extract import is_allowed_crawl_release, is_erotic_content
+                        if not is_allowed_crawl_release(m.year, m.title, tmdb_id=getattr(m, "tmdb_id", None), is_series=bool(m.is_series)) or is_erotic_content({"title": m.title}):
                             skipped += 1
                             continue
                     except Exception:
-                        pass
+                        skipped += 1
+                        continue
                     all_movies.append(m)
             except Exception as exc:
                 logger.warning("Error reading candidate %s: %s", cfile, exc)

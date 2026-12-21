@@ -157,12 +157,13 @@ def sync_flixmovie(
 
                 if not exists_any:
                     try:
-                        from scraper.extract import is_allowed_crawl_year, is_erotic_content
-                        if not is_allowed_crawl_year(it.year, it.title) or is_erotic_content({"title": it.title, "url": it.detail_url}):
+                        from scraper.extract import is_allowed_crawl_release, is_erotic_content
+                        if not is_allowed_crawl_release(it.year, it.title, tmdb_id=it.tmdb_id, is_series=bool(it.is_series)) or is_erotic_content({"title": it.title, "url": it.detail_url}):
                             skipped += 1
                             continue
                     except Exception:
-                        pass
+                        skipped += 1
+                        continue
 
                 # Enrich newly discovered titles with TMDb ID / synopsis / high-res poster
                 if enrich_details and not exists_any and enriched < max_detail_enriches and it.detail_url:

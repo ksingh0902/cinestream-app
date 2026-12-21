@@ -70,11 +70,50 @@ def is_erotic_content(item: dict) -> bool:
     return bool(EROTIC_REGEX.search(full_text))
 
 
-# Minimum release year for future crawler ingestion (both movies and series).
-# Default 2021 -> only ingest titles released after 2020 (2021+). Existing older
-# catalogue classics in the database are never deleted by this filter.
-MIN_CRAWL_YEAR = int(os.getenv("MIN_CRAWL_YEAR", "2021"))
+# Strict minimum release date for future crawler ingestion (both movies and series).
+# Default "2026-05-05" -> ONLY ingest new titles released strictly AFTER May 5, 2026
+# (i.e. 2026-05-06 or newer). Existing older catalogue rows in the database are
+# never deleted by this filter.
+from datetime import date as _date, datetime as _datetime
+import json as _json
+import urllib.parse as _urlparse
+import urllib.request as _urlreq
+
+MIN_CRAWL_DATE_STR = os.getenv("MIN_CRAWL_DATE", "2026-05-05").strip()
+
+
+def _parse_iso_date(raw: Any) -> Optional[_date]:
+    if raw is None:
+        return None
+    if isinstance(raw, _datetime):
+        return raw.date()
+    if isinstance(raw, _date):
+        return raw
+    s = str(raw).strip()
+    if not s:
+        return None
+    m = re.search(r"\b((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})\b", s)
+    if m:
+        try:
+            return _date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+    for fmt in ("%B %d, %Y", "%b %d, %Y", "%d %B %Y", "%d %b %Y"):
+        try:
+            return _datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+MIN_CRAWL_DATE: _date = _parse_iso_date(MIN_CRAWL_DATE_STR) or _date(2026, 5, 5)
+MIN_CRAWL_YEAR = int(os.getenv("MIN_CRAWL_YEAR", str(MIN_CRAWL_DATE.year)))
 _TITLE_YEAR_RE = re.compile(r"[\[(]\s*((?:19|20)\d{2})\s*[\])]")
+_CLEAN_RELEASE_SUFFIX_RE = re.compile(
+    r"\b(hindi dubbed|dual audio|full movie|hdrip|web-dl|webrip|predvd|camrip|hdts|1080p|720p|480p|season\s*\d+|s0?\d+|episode\s*\d+)\b",
+    re.I,
+)
+_TMDB_RELEASE_DATE_CACHE: Dict[tuple, Optional[_date]] = {}
 
 
 def extract_release_year(item_or_year: Any, title: Optional[str] = None) -> Optional[int]:
@@ -101,6 +140,109 @@ def extract_release_year(item_or_year: Any, title: Optional[str] = None) -> Opti
     return None
 
 
+def extract_release_date(item_or_year: Any, release_date: Any = None) -> Optional[_date]:
+    """Extract a full calendar release date from an explicit argument or item dict."""
+    parsed = _parse_iso_date(release_date)
+    if parsed is not None:
+        return parsed
+    if isinstance(item_or_year, dict):
+        for key in ("release_date", "first_air_date", "air_date", "published_at"):
+            parsed = _parse_iso_date(item_or_year.get(key))
+            if parsed is not None:
+                return parsed
+    return _parse_iso_date(item_or_year) if not isinstance(item_or_year, dict) else None
+
+
+def lookup_tmdb_release_date(
+    title: Optional[str],
+    year: Optional[int] = None,
+    tmdb_id: Optional[str] = None,
+    is_series: bool = False,
+) -> Optional[_date]:
+    """Lookup exact release date from TMDB (cached in-memory). Returns None if unavailable."""
+    tid = str(tmdb_id or "").strip()
+    clean_title = _CLEAN_RELEASE_SUFFIX_RE.sub("", re.sub(r"\(\d{4}\)", "", str(title or ""))).strip()
+    cache_key = (tid, clean_title.lower(), year, bool(is_series))
+    if cache_key in _TMDB_RELEASE_DATE_CACHE:
+        return _TMDB_RELEASE_DATE_CACHE[cache_key]
+
+    try:
+        from app.adapters.embed_helper import TMDB_API_KEY
+        api_key = os.getenv("TMDB_API_KEY") or TMDB_API_KEY
+    except Exception:
+        api_key = os.getenv("TMDB_API_KEY") or ""
+    if not api_key:
+        _TMDB_RELEASE_DATE_CACHE[cache_key] = None
+        return None
+
+    result: Optional[_date] = None
+    try:
+        if tid.isdigit():
+            endpoint = "tv" if is_series else "movie"
+            url = f"https://api.tmdb.org/3/{endpoint}/{tid}?api_key={api_key}"
+            with _urlreq.urlopen(url, timeout=8) as resp:
+                data = _json.loads(resp.read().decode("utf-8"))
+            result = _parse_iso_date(data.get("first_air_date" if is_series else "release_date"))
+        elif clean_title:
+            endpoint = "tv" if is_series else "movie"
+            params: Dict[str, str] = {"api_key": api_key, "query": clean_title}
+            if year:
+                params["first_air_date_year" if is_series else "year"] = str(year)
+            q = _urlparse.urlencode(params)
+            url = f"https://api.tmdb.org/3/search/{endpoint}?{q}"
+            with _urlreq.urlopen(url, timeout=8) as resp:
+                data = _json.loads(resp.read().decode("utf-8"))
+            for cand in data.get("results", [])[:3]:
+                rd = _parse_iso_date(cand.get("first_air_date" if is_series else "release_date"))
+                if rd is not None and (year is None or rd.year == year):
+                    result = rd
+                    break
+    except Exception:
+        result = None
+
+    _TMDB_RELEASE_DATE_CACHE[cache_key] = result
+    return result
+
+
+def is_allowed_crawl_release(
+    item_or_year: Any,
+    title: Optional[str] = None,
+    *,
+    release_date: Any = None,
+    tmdb_id: Optional[str] = None,
+    is_series: bool = False,
+    min_date: Optional[_date] = None,
+    lookup_tmdb: bool = True,
+    allow_unknown_date: bool = False,
+) -> bool:
+    """
+    Strict release-date gate for newly ingested titles across all sources.
+    Returns True ONLY when the release date is strictly AFTER `min_date`
+    (default `MIN_CRAWL_DATE` = 2026-05-05, i.e. 2026-05-06 or later).
+    """
+    cutoff = MIN_CRAWL_DATE if min_date is None else min_date
+    yr = extract_release_year(item_or_year, title=title)
+    if yr is not None:
+        if yr < cutoff.year:
+            return False
+        if yr > cutoff.year:
+            return True
+
+    explicit_date = extract_release_date(item_or_year, release_date=release_date)
+    if explicit_date is not None:
+        return explicit_date > cutoff
+
+    if lookup_tmdb:
+        eff_title = title if title is not None else (item_or_year.get("title") if isinstance(item_or_year, dict) else None)
+        eff_tid = tmdb_id if tmdb_id is not None else (item_or_year.get("tmdb_id") if isinstance(item_or_year, dict) else None)
+        eff_series = is_series or (bool(item_or_year.get("is_series")) if isinstance(item_or_year, dict) else False)
+        tmdb_date = lookup_tmdb_release_date(eff_title, year=yr, tmdb_id=eff_tid, is_series=eff_series)
+        if tmdb_date is not None:
+            return tmdb_date > cutoff
+
+    return allow_unknown_date
+
+
 def is_allowed_crawl_year(
     item_or_year: Any,
     title: Optional[str] = None,
@@ -108,12 +250,14 @@ def is_allowed_crawl_year(
     min_year: Optional[int] = None,
 ) -> bool:
     """
-    Return True if a crawled movie or series is eligible for ingestion under the
-    post-2020 release year policy (`year >= MIN_CRAWL_YEAR`, default 2021).
-    Titles with no detectable release year remain allowed so untagged new releases
-    are not accidentally dropped.
+    Fast pre-filter for listing cards before full detail/TMDB resolution.
+    Rejects any title with an explicit release date <= MIN_CRAWL_DATE or
+    release year < MIN_CRAWL_YEAR (default 2026).
     """
     cutoff = MIN_CRAWL_YEAR if min_year is None else int(min_year)
+    explicit_date = extract_release_date(item_or_year)
+    if explicit_date is not None and min_year is None:
+        return explicit_date > MIN_CRAWL_DATE
     yr = extract_release_year(item_or_year, title=title)
     if yr is None:
         return True

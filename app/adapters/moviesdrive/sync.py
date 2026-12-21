@@ -206,12 +206,13 @@ def sync_moviesdrive(
 
                 if not exists_any:
                     try:
-                        from scraper.extract import is_allowed_crawl_year, is_erotic_content
-                        if not is_allowed_crawl_year(it.year, it.title) or is_erotic_content({"title": it.title, "url": it.detail_url}):
+                        from scraper.extract import is_allowed_crawl_release, is_erotic_content
+                        if not is_allowed_crawl_release(it.year, it.title, tmdb_id=getattr(it, "tmdb_id", None), is_series=bool(it.is_series)) or is_erotic_content({"title": it.title, "url": it.detail_url}):
                             skipped += 1
                             continue
                     except Exception:
-                        pass
+                        skipped += 1
+                        continue
 
                 imdb_id: Optional[str] = None
                 watch_url: Optional[str] = None

@@ -23,7 +23,14 @@ if hasattr(sys.stdout, "reconfigure"):
         pass
 
 from config import PRMOVIES_MIRRORS, YOMOVIES_MIRRORS
-from scraper.extract import parse_detail, parse_listing, parse_pagination, is_erotic_content, is_allowed_crawl_year
+from scraper.extract import (
+    parse_detail,
+    parse_listing,
+    parse_pagination,
+    is_erotic_content,
+    is_allowed_crawl_year,
+    is_allowed_crawl_release,
+)
 from scraper.http import HttpClient
 from app.catalogue.quality import (
     extract_print_quality,
@@ -345,12 +352,12 @@ def upsert_yomovies_item(
     embed/version replacement, genuine print-quality upgrade detection, and downgrade protection.
     Returns True if a brand-new row was inserted, False if an existing YoMovies row was updated/checked.
     """
-    # Strictly reject excluded content and pre-2021 releases (movies & series)
+    # Strictly reject excluded content and releases on or before MIN_CRAWL_DATE (2026-05-05)
     if is_erotic_content(m):
         logger.info("Skipping excluded title: %s (%s)", m.get("title"), m.get("url"))
         return False
-    if not is_allowed_crawl_year(m):
-        logger.info("Skipping pre-2021 title: %s (%s)", m.get("title"), m.get("year"))
+    if not is_allowed_crawl_release(m, is_series=bool(m.get("is_series"))):
+        logger.info("Skipping pre-cutoff title: %s (%s)", m.get("title"), m.get("year"))
         return False
 
     title = m.get("title") or ""
@@ -973,7 +980,7 @@ def sync_ask4movie(base_time: int) -> Dict[str, int]:
 
     for idx, it in enumerate(items):
         try:
-            if not is_allowed_crawl_year(it.year, it.title) or is_erotic_content({"title": it.title, "url": it.detail_url}):
+            if not is_allowed_crawl_release(it.year, it.title, tmdb_id=it.tmdb_id, is_series=bool(it.is_series)) or is_erotic_content({"title": it.title, "url": it.detail_url}):
                 continue
             # Preserves order: earlier items get higher recency timestamp
             recency_timestamp = base_time - idx

@@ -93,7 +93,25 @@ def upsert(con, m: Dict) -> None:
             except Exception:
                 pass
 
+    from .extract import is_allowed_crawl_release, is_erotic_content
     row = {key: value for key, value in row.items() if key in columns}
+    conflict_target = "source,source_id" if {"source", "source_id"}.issubset(columns) else "url"
+    if conflict_target == "source,source_id":
+        exists = con.execute(
+            "SELECT 1 FROM movies WHERE source=? AND source_id=? LIMIT 1",
+            (row.get("source"), row.get("source_id")),
+        ).fetchone()
+    else:
+        exists = con.execute(
+            "SELECT 1 FROM movies WHERE url=? LIMIT 1",
+            (row.get("url"),),
+        ).fetchone()
+    if exists is None and (
+        is_erotic_content(row)
+        or not is_allowed_crawl_release(row, is_series=bool(row.get("is_series")))
+    ):
+        return
+
     cols = ", ".join(row); ph = ", ".join("?" * len(row))
     upd_parts = []
     for c in row:
@@ -108,7 +126,6 @@ def upsert(con, m: Dict) -> None:
         else:
             upd_parts.append(f"{c}=excluded.{c}")
     upd = ", ".join(upd_parts)
-    conflict_target = "source,source_id" if {"source", "source_id"}.issubset(columns) else "url"
     con.execute(f"INSERT INTO movies ({cols}) VALUES ({ph}) "
                 f"ON CONFLICT({conflict_target}) DO UPDATE SET {upd}", list(row.values()))
     con.commit()

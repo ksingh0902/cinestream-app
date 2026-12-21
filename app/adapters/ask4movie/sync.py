@@ -52,6 +52,18 @@ def connect(path: str | None = None) -> sqlite3.Connection:
 
 def upsert(conn: sqlite3.Connection, item: MediaItem) -> None:
     # Ensure genres is stored as valid JSON array string
+    from scraper.extract import is_allowed_crawl_release, is_erotic_content
+    existing_row = conn.execute(
+        "SELECT 1 FROM movies WHERE source='ask4movie' AND source_id=? LIMIT 1",
+        (item.source_id,),
+    ).fetchone()
+    if existing_row is None and (
+        is_erotic_content({"title": item.title, "url": item.detail_url})
+        or not is_allowed_crawl_release(item.year, item.title, tmdb_id=item.tmdb_id, is_series=bool(item.is_series))
+    ):
+        logger.info("Skipping Ask4Movie item failing strict crawl date/content gate: %s (%s)", item.title, item.year)
+        return
+
     genres_val = item.genres or "[]"
     if isinstance(genres_val, list):
         genres_val = json.dumps(genres_val)
