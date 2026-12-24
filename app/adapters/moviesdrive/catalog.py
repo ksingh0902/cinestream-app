@@ -17,6 +17,7 @@ from ..base import MediaItem
 logger = logging.getLogger("moviesdrive.catalog")
 
 MOVIESDRIVE_MIRRORS: tuple[str, ...] = (
+    "https://new7.moviesdrive.cyou",
     "https://new5.moviesdrive.cyou",
     "https://moviesdrives.bid",
 )

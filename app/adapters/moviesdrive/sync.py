@@ -1,6 +1,7 @@
 """Sync & ingestion engine for MoviesDrive (https://new5.moviesdrive.cyou / https://moviesdrives.bid)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -90,7 +91,16 @@ def upsert_item(
     if isinstance(genres_val, list):
         genres_val = json.dumps(genres_val)
 
-    slug = f"md-{_slugify(item.title)}-{item.source_id[:40]}"
+    sid_raw = str(item.source_id or "")
+    sid_hash = hashlib.sha1(sid_raw.encode("utf-8")).hexdigest()[:8]
+    slug = f"md-{_slugify(item.title)}-{sid_raw[:32]}-{sid_hash}"
+    if is_new:
+        slug_conflict = conn.execute(
+            "SELECT 1 FROM movies WHERE slug = ? LIMIT 1",
+            (slug,),
+        ).fetchone()
+        if slug_conflict is not None:
+            slug = f"md-{_slugify(item.title)[:32]}-{hashlib.sha1(f'{sid_raw}:{item.detail_url}'.encode('utf-8')).hexdigest()[:12]}"
     is_dub = 1 if (getattr(item, "is_hindi_dubbed", False) or item.language_code == "hi") else 0
 
     data: Dict[str, Any] = {
