@@ -158,21 +158,35 @@ export const ContentCard = React.memo<ContentCardProps>(
             </div>
           )}
 
-          {/* Quality Upgrade Transition Badge (Bottom-center overlay on poster) */}
+          {/* Quality Upgrade Transition Badge */}
           {effectiveUpgradeBadge && (
             <div className="card-badge-upgrade">
               <span className="badge-tag upgrade">{effectiveUpgradeBadge}</span>
             </div>
           )}
-        </div>
 
-        <div className="card-body">
-          <h3 className="card-title" title={movie.title}>
-            {movie.title}
-          </h3>
-          <div className="card-footer">
-            <span className="card-year">{movie.year || '—'}</span>
-            {movie.quality && <span className="card-quality">{movie.quality}</span>}
+          {/* Full-bleed bottom gradient scrim + overlaid title & metadata */}
+          <div className="card-overlay-scrim" aria-hidden="true" />
+          <div className="card-body">
+            <h3 className="card-title" title={movie.title}>
+              {movie.title}
+            </h3>
+            <div className="card-footer">
+              <span className="card-year">
+                {[
+                  (() => {
+                    const g: unknown = movie.genres;
+                    if (Array.isArray(g)) return g[0] || null;
+                    if (typeof g === 'string') return g.replace(/[[\]"]/g, '').split(',')[0]?.trim() || null;
+                    return null;
+                  })(),
+                  movie.year || null,
+                ]
+                  .filter(Boolean)
+                  .join(' • ') || (isSeries ? 'Series' : 'Movie')}
+              </span>
+              {movie.quality && <span className="card-quality">{movie.quality}</span>}
+            </div>
           </div>
         </div>
       </div>
