@@ -501,11 +501,11 @@ describe('Phase 1: CINEMY TV Remote Pairing Foundation', () => {
     mockRect(r2c1, 20, 400);
     mockRect(r2c2, 220, 400);
 
-    // First remote swipe on Home (focus starts on body) -> highlights first visible content-card
+    // First remote swipe on Home (focus starts on body) -> highlights first visible content-card without scrollIntoView jump
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     expect(document.activeElement).toBe(r1c1);
     expect(r1c1.classList.contains(TV_FOCUSED_CLASS)).toBe(true);
-    expect(scrollSpy).toHaveBeenCalled();
+    expect(scrollSpy).not.toHaveBeenCalled();
 
     // Swipe Right -> moves to r1c2
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));

@@ -141,14 +141,6 @@ function isElementInViewport(el: HTMLElement, topInset: number): boolean {
   return rect.bottom > topInset && rect.top < vh && rect.right > 0 && rect.left < vw;
 }
 
-function isElementFullyVisibleVertically(el: HTMLElement, topInset: number): boolean {
-  if (!isElementVisible(el) || typeof window === 'undefined') return false;
-  const rect = el.getBoundingClientRect();
-  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
-  if (vh <= 0) return false;
-  return rect.top >= topInset && rect.bottom <= vh;
-}
-
 /**
  * Remove TV-remote visual focus marker from any previously focused element.
  */
@@ -161,9 +153,12 @@ export function clearTvFocus(): void {
 
 /**
  * Focus a target element for TV/remote navigation, apply a visible focus ring
- * (independent of browser :focus-visible untrusted-event heuristics), and perform
- * minimal scrolling (`block: 'nearest'`, `inline: 'nearest'`) while keeping the
- * target clear of the live sticky header.
+ * (independent of browser :focus-visible untrusted-event heuristics), and apply
+ * minimal, separated single-axis scrolling without `scrollIntoView()`:
+ * - Vertical: `window.scrollBy` only when clipped above header clearance or below viewport.
+ * - Horizontal: row container `scrollBy` only when clipped inside `.discovery-row-track` / `.cw-carousel`.
+ * Uses `behavior: 'auto'` to override CSS `scroll-behavior: smooth` and prevent
+ * overlapping animations / stale bounding rects during rapid repeated key presses.
  */
 export function applyTvFocus(target: HTMLElement): void {
   clearTvFocus();
@@ -177,30 +172,53 @@ export function applyTvFocus(target: HTMLElement): void {
   }
 
   // Sticky header elements are already pinned on screen; never scroll the page for them
-  if (target.closest?.('.main-header')) {
+  if (target.closest?.('.main-header') || typeof target.getBoundingClientRect !== 'function') {
     return;
   }
 
-  const headerBottom = getStickyHeaderHeight();
-  const clearance = headerBottom > 0 ? headerBottom + 12 : 0;
+  const rect = target.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) {
+    return;
+  }
 
-  if (typeof target.getBoundingClientRect === 'function') {
-    const rect = target.getBoundingClientRect();
-    if (rect.height > 0 && clearance > 0 && rect.top < clearance) {
-      if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {
-        window.scrollBy({ top: rect.top - clearance, left: 0, behavior: 'smooth' });
+  // 1. Vertical scrolling — window only
+  if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (vh > 0) {
+      const headerBottom = getStickyHeaderHeight();
+      const clearance = headerBottom + 12;
+      const bottomLimit = vh - 16;
+
+      let verticalDelta = 0;
+      if (rect.top < clearance) {
+        verticalDelta = rect.top - clearance;
+      } else if (rect.bottom > bottomLimit) {
+        verticalDelta = rect.bottom - bottomLimit;
       }
-      if (typeof target.scrollIntoView === 'function') {
-        target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+
+      if (verticalDelta !== 0) {
+        window.scrollBy({ top: verticalDelta, left: 0, behavior: 'auto' });
       }
-      return;
     }
   }
 
-  if (typeof target.scrollIntoView === 'function') {
-    // Only invoke vertical scroll when clipped; horizontal clipping is still handled via inline: 'nearest'
-    if (!isElementFullyVisibleVertically(target, clearance) || target.closest('.discovery-row-track, .cw-carousel')) {
-      target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+  // 2. Horizontal scrolling — enclosing row container only
+  const rowContainer = target.closest?.<HTMLElement>('.discovery-row-track, .cw-carousel');
+  if (
+    rowContainer &&
+    typeof rowContainer.getBoundingClientRect === 'function' &&
+    typeof rowContainer.scrollBy === 'function'
+  ) {
+    const rowRect = rowContainer.getBoundingClientRect();
+    const edgePad = 8;
+    let horizontalDelta = 0;
+    if (rect.left < rowRect.left + edgePad) {
+      horizontalDelta = rect.left - (rowRect.left + edgePad);
+    } else if (rect.right > rowRect.right - edgePad) {
+      horizontalDelta = rect.right - (rowRect.right - edgePad);
+    }
+    if (horizontalDelta !== 0) {
+      rowContainer.scrollBy({ left: horizontalDelta, top: 0, behavior: 'auto' });
     }
   }
 }
