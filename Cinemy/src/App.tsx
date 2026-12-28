@@ -15,7 +15,7 @@ import { GenrePage } from './features/catalogue';
 import { ProfilePage } from './features/profile';
 import { TvConnectPage, TvRemotePage, TvRemoteProvider, useTvRemote } from './features/tv-remote';
 import { PlaybackTarget, PlayerModal } from './features/player';
-import { useTVNav, activateFocusedTvElement } from './hooks/useTVNav';
+import { useTVNav, activateFocusedTvElement, findInitialVisibleTarget } from './hooks/useTVNav';
 
 // Lazy-load AdminConsolePage so standard viewers never download administrative chunks
 const AdminConsolePage = lazy(() =>
@@ -114,13 +114,23 @@ export const AppContent: React.FC = () => {
 
   const handleClosePlayer = () => {
     setPlayerTarget(null);
-    // Focus restoration
+    // Focus restoration without unexpectedly scrolling to the sticky header / hero
     setTimeout(() => {
       if (playerTriggerRef.current && document.body.contains(playerTriggerRef.current)) {
-        playerTriggerRef.current.focus();
+        try {
+          playerTriggerRef.current.focus({ preventScroll: true });
+        } catch {
+          playerTriggerRef.current.focus();
+        }
       } else {
-        const fallback = document.querySelector<HTMLElement>('.btn-play-large, .category-tab.active, .content-card');
-        fallback?.focus();
+        const fallback = findInitialVisibleTarget();
+        if (fallback) {
+          try {
+            fallback.focus({ preventScroll: true });
+          } catch {
+            fallback.focus();
+          }
+        }
       }
     }, 50);
   };

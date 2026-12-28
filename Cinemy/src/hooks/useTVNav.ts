@@ -115,8 +115,39 @@ export function getSpatialFocusTarget(
 
 export const TV_FOCUSED_CLASS = 'tv-remote-focused';
 
-const INITIAL_FOCUS_SELECTOR =
-  '.content-card, .cw-card, .btn-play-large, .btn-nav-back, .category-tab.active, .category-tab';
+const HEADER_FALLBACK_SELECTORS = ['.category-tab.active', '.category-tab'] as const;
+const DETAIL_PRIORITY_SELECTORS = ['.btn-play-large', '.btn-nav-back', '.content-card', '.cw-card'] as const;
+const HOME_PRIORITY_SELECTORS = ['.cw-card', '.content-card', '.btn-play-large', '.btn-nav-back'] as const;
+
+/**
+ * Measure the live sticky/fixed header height so minimal scrolling clears it accurately.
+ */
+export function getStickyHeaderHeight(): number {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return 0;
+  const header = document.querySelector<HTMLElement>('.main-header');
+  if (!header) return 0;
+  const style = window.getComputedStyle(header);
+  if (style.position !== 'sticky' && style.position !== 'fixed') return 0;
+  const rect = header.getBoundingClientRect();
+  return rect.height > 0 ? Math.ceil(rect.height) : 0;
+}
+
+function isElementInViewport(el: HTMLElement, topInset: number): boolean {
+  if (!isElementVisible(el) || typeof window === 'undefined') return false;
+  const rect = el.getBoundingClientRect();
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+  const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+  if (vh <= 0 || vw <= 0) return false;
+  return rect.bottom > topInset && rect.top < vh && rect.right > 0 && rect.left < vw;
+}
+
+function isElementFullyVisibleVertically(el: HTMLElement, topInset: number): boolean {
+  if (!isElementVisible(el) || typeof window === 'undefined') return false;
+  const rect = el.getBoundingClientRect();
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+  if (vh <= 0) return false;
+  return rect.top >= topInset && rect.bottom <= vh;
+}
 
 /**
  * Remove TV-remote visual focus marker from any previously focused element.
@@ -130,8 +161,9 @@ export function clearTvFocus(): void {
 
 /**
  * Focus a target element for TV/remote navigation, apply a visible focus ring
- * (independent of browser :focus-visible untrusted-event heuristics), and scroll
- * both vertical page and horizontal row containers smoothly into view.
+ * (independent of browser :focus-visible untrusted-event heuristics), and perform
+ * minimal scrolling (`block: 'nearest'`, `inline: 'nearest'`) while keeping the
+ * target clear of the live sticky header.
  */
 export function applyTvFocus(target: HTMLElement): void {
   clearTvFocus();
@@ -143,18 +175,87 @@ export function applyTvFocus(target: HTMLElement): void {
       target.focus();
     }
   }
+
+  // Sticky header elements are already pinned on screen; never scroll the page for them
+  if (target.closest?.('.main-header')) {
+    return;
+  }
+
+  const headerBottom = getStickyHeaderHeight();
+  const clearance = headerBottom > 0 ? headerBottom + 12 : 0;
+
+  if (typeof target.getBoundingClientRect === 'function') {
+    const rect = target.getBoundingClientRect();
+    if (rect.height > 0 && clearance > 0 && rect.top < clearance) {
+      if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {
+        window.scrollBy({ top: rect.top - clearance, left: 0, behavior: 'smooth' });
+      }
+      if (typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      }
+      return;
+    }
+  }
+
   if (typeof target.scrollIntoView === 'function') {
-    target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+    // Only invoke vertical scroll when clipped; horizontal clipping is still handled via inline: 'nearest'
+    if (!isElementFullyVisibleVertically(target, clearance) || target.closest('.discovery-row-track, .cw-carousel')) {
+      target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+    }
   }
 }
 
-function findInitialVisibleTarget(): HTMLElement | null {
-  const candidates = Array.from(document.querySelectorAll<HTMLElement>(INITIAL_FOCUS_SELECTOR));
-  for (const el of candidates) {
-    if (isElementVisible(el)) {
-      return el;
+/**
+ * Explicit, route-aware priority lookup for initial/fallback TV focus.
+ * Iterates selectors individually in priority order (never a single combined querySelectorAll,
+ * which returns DOM order and incorrectly picked sticky navbar tabs before <main> cards).
+ */
+export function findInitialVisibleTarget(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const mainRoot = document.querySelector<HTMLElement>('main') || document.body;
+  const headerBottom = getStickyHeaderHeight();
+  const clearance = headerBottom > 0 ? headerBottom + 8 : 0;
+
+  const isDetailRoute = Boolean(
+    mainRoot.querySelector('.btn-nav-back, .btn-play-large')
+  );
+  const selectors = isDetailRoute ? DETAIL_PRIORITY_SELECTORS : HOME_PRIORITY_SELECTORS;
+
+  // Pass 1: First genuinely visible element intersecting the visible viewport below the sticky header
+  for (const selector of selectors) {
+    const matches = Array.from(mainRoot.querySelectorAll<HTMLElement>(selector));
+    for (const el of matches) {
+      if (el.closest?.('.main-header')) continue;
+      if (isElementInViewport(el, clearance)) {
+        return el;
+      }
     }
   }
+
+  // Pass 2: First visible element inside <main> (even if slightly outside current viewport)
+  for (const selector of selectors) {
+    const matches = Array.from(mainRoot.querySelectorAll<HTMLElement>(selector));
+    for (const el of matches) {
+      if (el.closest?.('.main-header')) continue;
+      if (isElementVisible(el)) {
+        return el;
+      }
+    }
+  }
+
+  // Pass 3: Sticky header fallback ONLY when at/near the top of the page (never when scrolled down)
+  const scrollY = typeof window !== 'undefined' ? window.scrollY || 0 : 0;
+  if (scrollY <= Math.max(headerBottom, 12)) {
+    for (const selector of HEADER_FALLBACK_SELECTORS) {
+      const matches = Array.from(document.querySelectorAll<HTMLElement>(selector));
+      for (const el of matches) {
+        if (isElementVisible(el)) {
+          return el;
+        }
+      }
+    }
+  }
+
   return null;
 }
 
