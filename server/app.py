@@ -24,6 +24,8 @@ from scraper.http import HttpClient, headers_for
 from scraper.resolve import StreamResolver
 from scraper.store import connect
 from app.api import catalog_router, discovery_router, stream_router
+from app.api.routes_tv_update import router as tv_update_router
+from app.api.routes_tv_install import router as tv_install_router
 from app.auth.routes import auth_router
 from app.auth.middleware import PrivateAccessMiddleware
 from app.auth.store import init_auth_db
@@ -47,6 +49,8 @@ app.include_router(catalog_router)
 app.include_router(discovery_router)
 app.include_router(stream_router)
 app.include_router(tv_router)
+app.include_router(tv_update_router)
+app.include_router(tv_install_router)
 
 _DEFAULT_ALLOWED_ORIGINS = [
     "https://137-23-48-95.sslip.io",

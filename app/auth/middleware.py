@@ -116,6 +116,10 @@ class PrivateAccessMiddleware(BaseHTTPMiddleware):
         if any(path == p or path.startswith(f"{p}/") or path.startswith(f"{p}?") for p in ("/login", "/logout", "/api/auth/check")):
             return await call_next(request)
 
+        # Allow narrowly scoped public private-TV setup page and validated APK download
+        if path in ("/install", "/install/download") and request.method == "GET":
+            return await call_next(request)
+
         # 6. Check for session cookie
         token = request.cookies.get(SESSION_COOKIE_NAME)
         session = validate_session(token) if token else None
