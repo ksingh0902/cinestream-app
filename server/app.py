@@ -344,7 +344,7 @@ def search_titles(q: str = "", limit: int = 10):
     candidate_limit = min(400, max(64, requested_limit * 8))
     rank_params = sq_params + [f"{q_str}%", f"%{q_str}%", candidate_limit]
     rows = c.execute(
-        f"SELECT id, title, year, poster, quality, imdb, is_series, source, genres, is_hindi_dubbed {sql_base} "
+        f"SELECT id, title, year, poster, quality, imdb, is_series, source, genres, is_hindi_dubbed, updated_at {sql_base} "
         f"ORDER BY {order_clause} LIMIT ?",
         rank_params
     ).fetchall()

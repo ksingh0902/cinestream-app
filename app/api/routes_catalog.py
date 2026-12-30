@@ -484,6 +484,28 @@ def _audio_edition(item: dict) -> str:
     return "unknown"
 
 
+def _quality_rank(item: dict) -> int:
+    """Rank stream/release quality so the highest-quality edition wins deduplication."""
+    text = f"{item.get('quality') or ''} {item.get('title') or ''}".lower()
+    if any(k in text for k in ("4k", "2160p", "2160", "uhd")):
+        return 50
+    if any(k in text for k in ("bluray", "bdrip", "brrip")):
+        return 40
+    if any(k in text for k in ("1080p", "1080", "fhd", "web-dl", "webrip")):
+        return 30
+    if any(k in text for k in ("720p", "720", "hdrip", "hdtv")):
+        return 20
+    if any(k in text for k in ("hdcam", "camrip", "predvd", "hdts")):
+        return 5
+    if re.search(r"\b(cam|ts|tc)\b", text):
+        return 5
+    if re.search(r"\bhd\b", text):
+        return 20
+    if any(k in text for k in ("480p", "dvd", "sd")):
+        return 10
+    return 0
+
+
 def _source_priority(source: str | None, edition: str = "") -> int:
     order = ("yomovies", "moviesdrive", "dooflix", "ask4movie", "flixmovie", "movies7")
     try:
@@ -533,7 +555,14 @@ def _group_ordered_editions(items: list[dict]) -> list[dict]:
     for key in merged_keys:
         candidates = groups[key]
         edition = key[2]
-        candidates.sort(key=lambda row: (_source_priority(row.get("source"), edition), -(row.get("updated_at") or 0), row.get("id") or 0))
+        candidates.sort(
+            key=lambda row: (
+                -_quality_rank(row),
+                _source_priority(row.get("source"), edition),
+                -(row.get("updated_at") or 0),
+                row.get("id") or 0,
+            )
+        )
         primary = candidates[0]
         primary["audio_edition"] = edition
         primary["available_source_count"] = len({row.get("source") for row in candidates})
