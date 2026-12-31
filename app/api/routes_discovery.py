@@ -32,6 +32,7 @@ from ..discovery.related import (
     MAX_RELATED_LIMIT,
     get_related_titles,
 )
+from ..discovery.trailers import get_official_trailer
 from ..discovery.trending import (
     DEFAULT_TRENDING_LIMIT,
     MAX_TRENDING_LIMIT,
@@ -138,6 +139,15 @@ def movie_related(
 ):
     """Franchise-aware related titles for a movie or series detail page."""
     result = get_related_titles(movie_id=movie_id, limit=limit)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Movie not found")
+    return result
+
+
+@router.get("/api/movie/{movie_id}/trailer")
+def movie_trailer(movie_id: int = Path(..., ge=1)):
+    """Official YouTube trailer lookup for a movie or series detail page."""
+    result = get_official_trailer(movie_id=movie_id)
     if result is None:
         raise HTTPException(status_code=404, detail="Movie not found")
     return result
