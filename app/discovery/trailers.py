@@ -15,7 +15,11 @@ from typing import Any, Optional
 
 import requests
 
-from ..adapters.embed_helper import TMDB_API_KEY as DEFAULT_TMDB_API_KEY
+from ..adapters.embed_helper import (
+    TMDB_API_KEY as DEFAULT_TMDB_API_KEY,
+    resolve_verified_tmdb_id,
+)
+from .smart_search import clean_display_title
 
 
 def _rc():
@@ -37,6 +41,9 @@ def invalidate_trailer_cache() -> None:
         _trailer_cache.clear()
 
 
+_SEASON_TAIL_RE = re.compile(r"\b(?:season\s*\d{1,2}|s\d{1,2}\s*ep?\d*)\b", re.I)
+
+
 def _empty_trailer(movie_id: int) -> dict[str, Any]:
     return {
         "movie_id": int(movie_id),
@@ -45,7 +52,44 @@ def _empty_trailer(movie_id: int) -> dict[str, Any]:
         "key": None,
         "name": None,
         "url": None,
+        "embed_url": None,
     }
+
+
+def _resolve_tmdb_id_for_row(data: dict[str, Any]) -> int:
+    """Use stored tmdb_id when available, else verify via TMDB search with title + year + type."""
+    raw_tmdb = data.get("tmdb_id")
+    if raw_tmdb:
+        try:
+            val = int(raw_tmdb)
+            if val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+
+    raw_title = str(data.get("title") or "").strip()
+    if not raw_title:
+        return 0
+    cleaned = clean_display_title(raw_title)
+    cleaned = _SEASON_TAIL_RE.sub("", cleaned).strip(" -–:|")
+    if not cleaned:
+        return 0
+
+    year_val: Optional[int] = None
+    raw_year = str(data.get("year") or "").strip()
+    if len(raw_year) >= 4 and raw_year[:4].isdigit():
+        year_val = int(raw_year[:4])
+
+    try:
+        resolved = resolve_verified_tmdb_id(
+            title=cleaned,
+            year=year_val,
+            is_series=bool(data.get("is_series")),
+            imdb_id=str(data.get("imdb") or "").strip() or None,
+        )
+        return int(resolved) if resolved and int(resolved) > 0 else 0
+    except Exception:
+        return 0
 
 
 def select_official_youtube_trailer(videos: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
@@ -102,7 +146,7 @@ def get_official_trailer(movie_id: int) -> Optional[dict[str, Any]]:
     with rc.get_db_connection() as conn:
         conn.row_factory = sqlite3.Row
         row = conn.execute(
-            "SELECT id, title, year, is_series, tmdb_id FROM movies WHERE id = ? LIMIT 1",
+            "SELECT id, title, year, imdb, is_series, tmdb_id FROM movies WHERE id = ? LIMIT 1",
             (int(movie_id),),
         ).fetchone()
     if row is None:
@@ -112,9 +156,9 @@ def get_official_trailer(movie_id: int) -> Optional[dict[str, Any]]:
     result = _empty_trailer(movie_id)
     ttl = TRAILER_MISS_TTL
 
-    tmdb_id = int(data["tmdb_id"]) if data.get("tmdb_id") else 0
     is_series = bool(data.get("is_series"))
     api_key = _get_tmdb_api_key()
+    tmdb_id = _resolve_tmdb_id_for_row(data) if api_key else 0
 
     if tmdb_id > 0 and api_key:
         try:
@@ -129,6 +173,7 @@ def get_official_trailer(movie_id: int) -> Optional[dict[str, Any]]:
                     "key": key,
                     "name": str(picked.get("name") or "Official Trailer").strip(),
                     "url": f"https://www.youtube.com/watch?v={key}",
+                    "embed_url": f"https://www.youtube-nocookie.com/embed/{key}?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1",
                 }
                 ttl = TRAILER_HIT_TTL
         except Exception:

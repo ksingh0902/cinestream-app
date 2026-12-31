@@ -16,10 +16,11 @@ def _build_db() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:", check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute(
-        "CREATE TABLE movies (id INTEGER PRIMARY KEY, title TEXT, year TEXT, is_series INTEGER, tmdb_id INTEGER)"
+        "CREATE TABLE movies (id INTEGER PRIMARY KEY, title TEXT, year TEXT, imdb TEXT, is_series INTEGER, tmdb_id INTEGER)"
     )
-    conn.execute("INSERT INTO movies VALUES (1, 'Dune', '2021', 0, 438631)")
-    conn.execute("INSERT INTO movies VALUES (2, 'No TMDB Movie', '2022', 0, NULL)")
+    conn.execute("INSERT INTO movies VALUES (1, 'Dune', '2021', 'tt1160419', 0, 438631)")
+    conn.execute("INSERT INTO movies VALUES (2, 'No TMDB Movie', '2022', NULL, 0, NULL)")
+    conn.execute("INSERT INTO movies VALUES (3, 'John Wick', '2014', NULL, 0, NULL)")
     conn.commit()
     return conn
 
@@ -79,3 +80,28 @@ def test_trailer_endpoint_caches_and_handles_missing_and_404():
 
         assert client.get("/api/movie/999/trailer").status_code == 404
         assert client.get("/api/movie/0/trailer").status_code == 422
+
+
+def test_trailer_resolves_tmdb_id_when_missing_in_db():
+    trailers.invalidate_trailer_cache()
+    conn = _build_db()
+
+    class FakeRC:
+        @staticmethod
+        @contextmanager
+        def get_db_connection():
+            yield conn
+
+    fake_videos = [
+        {"site": "YouTube", "key": "C0BMx-qxsP4", "type": "Trailer", "official": True, "name": "Official Trailer", "size": 1080, "iso_639_1": "en"}
+    ]
+    with patch.object(trailers, "_rc", return_value=FakeRC), \
+         patch.object(trailers, "_get_tmdb_api_key", return_value="test-key"), \
+         patch.object(trailers, "resolve_verified_tmdb_id", return_value=245891) as mock_resolve, \
+         patch.object(trailers, "_fetch_tmdb_videos", return_value=fake_videos):
+        res = trailers.get_official_trailer(3)
+        assert res is not None
+        assert res["available"] is True
+        assert res["key"] == "C0BMx-qxsP4"
+        assert "youtube-nocookie.com/embed/C0BMx-qxsP4" in res["embed_url"]
+        assert mock_resolve.call_count == 1
