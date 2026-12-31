@@ -326,33 +326,20 @@ def _build_search_clause(q_str: str) -> tuple[str, list]:
 
 @app.get("/api/search")
 def search_titles(q: str = "", limit: int = 10):
-    """Instant search suggestions for search bar dropdown across 10,000+ movies."""
+    """OTT-style smart search with typo tolerance and Did-you-mean suggestions."""
     q_str = (q or "").strip()
     if not q_str:
-        return {"total": 0, "items": []}
+        return {"total": 0, "has_more": False, "suggestion": None, "match_mode": "empty", "items": []}
     c = db()
-    sq_clause, sq_params = _build_search_clause(q_str)
-    sql_base = f"FROM movies WHERE {sq_clause} AND ({ADULT_EXCLUSION_SQL})"
-    order_clause = (
-        f"CASE "
-        f"WHEN title LIKE ? THEN 0 "
-        f"WHEN title LIKE ? THEN 1 "
-        f"ELSE 2 END, "
-        f"CAST(year AS INT) DESC, id DESC"
-    )
-    requested_limit = min(max(1, limit), 50)
-    candidate_limit = min(400, max(64, requested_limit * 8))
-    rank_params = sq_params + [f"{q_str}%", f"%{q_str}%", candidate_limit]
-    rows = c.execute(
-        f"SELECT id, title, year, poster, quality, imdb, is_series, source, genres, is_hindi_dubbed, updated_at {sql_base} "
-        f"ORDER BY {order_clause} LIMIT ?",
-        rank_params
-    ).fetchall()
     from app.api.routes_catalog import _group_ordered_editions
-    deduped = _group_ordered_editions([dict(r) for r in rows])
-    has_more = len(deduped) > requested_limit
-    items = deduped[:requested_limit]
-    return {"total": len(items), "has_more": has_more, "items": items}
+    from app.discovery.smart_search import search_catalog
+    return search_catalog(
+        c,
+        q_str,
+        limit=limit,
+        adult_exclusion_sql=ADULT_EXCLUSION_SQL,
+        group_editions_fn=_group_ordered_editions,
+    )
 
 
 @app.get("/api/genres")

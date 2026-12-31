@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 
 from ..discovery.categories import (
     DEFAULT_CATEGORY_LIMIT,
@@ -26,6 +26,11 @@ from ..discovery.recommendations import (
     MAX_REC_LIMIT,
     MAX_SEED_IDS,
     get_recommended_titles,
+)
+from ..discovery.related import (
+    DEFAULT_RELATED_LIMIT,
+    MAX_RELATED_LIMIT,
+    get_related_titles,
 )
 from ..discovery.trending import (
     DEFAULT_TRENDING_LIMIT,
@@ -124,6 +129,18 @@ def discovery_recommended(
         seed_ids=_parse_id_csv(seed_ids),
         exclude_ids=_parse_id_csv(exclude_ids),
     )
+
+
+@router.get("/api/movie/{movie_id}/related")
+def movie_related(
+    movie_id: int = Path(..., ge=1),
+    limit: int = Query(default=DEFAULT_RELATED_LIMIT, ge=1, le=MAX_RELATED_LIMIT),
+):
+    """Franchise-aware related titles for a movie or series detail page."""
+    result = get_related_titles(movie_id=movie_id, limit=limit)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Movie not found")
+    return result
 
 
 @router.get("/api/discovery/korean")
