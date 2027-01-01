@@ -211,3 +211,23 @@ def test_endpoint_validation_and_404():
         assert client.get("/api/movie/0/related?limit=12").status_code == 422
         assert client.get("/api/movie/17959/related?limit=0").status_code == 422
         assert client.get("/api/movie/17959/related?limit=99").status_code == 422
+
+
+def test_avengers_returns_other_avengers_parts_and_marvel_universe():
+    related.invalidate_related_cache()
+    res = related.get_related_titles(97, limit=12)
+    assert res is not None
+    franchise = res["franchise_items"]
+    assert len(franchise) >= 6
+    titles_lower = [it["title"].lower() for it in franchise]
+    assert any("the avengers" in t for t in titles_lower[:5])
+    assert any("age of ultron" in t for t in titles_lower[:5])
+    assert any("infinity war" in t for t in titles_lower[:5])
+    for t in titles_lower:
+        assert any(k in t for k in (
+            "avengers", "spider-man", "spiderman", "doctor strange", "iron man",
+            "captain america", "thor", "guardians of the galaxy", "black panther",
+            "ant-man", "captain marvel", "black widow", "shang-chi", "eternals",
+            "hulk", "deadpool", "wolverine", "thunderbolts", "x-men", "venom",
+            "fantastic four", "morbius", "blade",
+        )), f"Unexpected non-Marvel item in Avengers franchise row: {t}"

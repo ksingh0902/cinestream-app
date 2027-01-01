@@ -214,7 +214,7 @@ def verify_filmu_availability(
             follow_redirects=True,
             timeout=2.0,
         )
-        if r.status_code == 200 and len(r.text) >= 45000:
+        if r.status_code == 200 and len(r.text) >= 25000:
             title_m = re.search(r"<title>([^<]+)</title>", r.text)
             t_text = title_m.group(1).strip() if title_m else ""
             if t_text and t_text != "Vidly — embeddable player":
@@ -374,6 +374,19 @@ def enrich_stream_servers(
             })
 
             # 3C. Secondary Fast UI & Cinesrc / 111Movies / VidLink fallbacks
+            if source in ("movies7", "dooflix"):
+                vidcore_url = (
+                    f"https://vidcore.org/embed/tv/{tid}/{s}/{e}"
+                    if is_series
+                    else f"https://vidcore.org/embed/movie/{tid}"
+                )
+                vidzee_url = (
+                    f"https://player.vidzee.wtf/embed/tv/{tid}/{s}/{e}"
+                    if is_series
+                    else f"https://player.vidzee.wtf/embed/movie/{tid}"
+                )
+                raw_candidates.append({"label": "VidCore - HD", "url": vidcore_url, "kind": "iframe"})
+                raw_candidates.append({"label": "VidZee - HD", "url": vidzee_url, "kind": "iframe"})
             if source in ("movies7", "ask4movie", "flixmovie", "moviesdrive"):
                 vidfast_url = (
                     f"https://vidfast.pro/tv/{tid}/{s}/{e}?autoPlay=true"
@@ -399,7 +412,20 @@ def enrich_stream_servers(
                 raw_candidates.append({"label": "Cinesrc - HD", "url": cinesrc_url, "kind": "iframe"})
                 raw_candidates.append({"label": "111Movies - Multi", "url": m111_url, "kind": "iframe"})
                 raw_candidates.append({"label": "VidLink - HD", "url": vidlink_url, "kind": "iframe"})
-            elif source in ("yomovies", "dooflix"):
+            elif source == "dooflix":
+                cinesrc_url = (
+                    f"https://cinesrc.st/embed/tv/{tid}/{s}/{e}"
+                    if is_series
+                    else f"https://cinesrc.st/embed/movie/{tid}"
+                )
+                vidfast_url = (
+                    f"https://vidfast.pro/tv/{tid}/{s}/{e}?autoPlay=true"
+                    if is_series
+                    else f"https://vidfast.pro/movie/{tid}?autoPlay=true"
+                )
+                raw_candidates.append({"label": "Cinesrc - HD", "url": cinesrc_url, "kind": "iframe"})
+                raw_candidates.append({"label": "Fast UI - HD", "url": vidfast_url, "kind": "iframe"})
+            elif source == "yomovies":
                 vidfast_url = (
                     f"https://vidfast.pro/tv/{tid}/{s}/{e}?autoPlay=true"
                     if is_series
@@ -427,7 +453,12 @@ def enrich_stream_servers(
         if not u or u in seen_urls:
             continue
         u_lower = u.lower()
-        if any(dh in u_lower for dh in DISALLOWED_HOSTS) or _is_non_embed_catalog_url(u):
+        effective_disallowed = (
+            tuple(dh for dh in DISALLOWED_HOSTS if dh != "vidcore.org")
+            if source in ("movies7", "dooflix")
+            else DISALLOWED_HOSTS
+        )
+        if any(dh in u_lower for dh in effective_disallowed) or _is_non_embed_catalog_url(u):
             continue
         seen_urls.add(u)
         filtered.append(srv)
@@ -446,7 +477,41 @@ def enrich_stream_servers(
             return 0
         if source == "moviesdrive" and "playdrive" in haystack:
             return 0
-        if source in ("yomovies", "dooflix"):
+        if source == "movies7":
+            if "filmu" in haystack:
+                return 1
+            if "cinesrc" in haystack:
+                return 2
+            if "vidcore" in haystack:
+                return 3
+            if "vidzee" in haystack:
+                return 4
+            if "cinezo" in haystack:
+                return 5
+            if "vidy" in haystack and "vidly" not in haystack:
+                return 6
+            if "vidsrc.si" in haystack or "vip" in haystack:
+                return 7
+            if "fast ui" in haystack or "vidfast" in haystack:
+                return 8
+            if "111movies" in haystack:
+                return 9
+            return 10
+        elif source == "dooflix":
+            if "filmu" in haystack:
+                return 1
+            if "cinesrc" in haystack:
+                return 2
+            if "vidcore" in haystack:
+                return 3
+            if "vidzee" in haystack:
+                return 4
+            if "fast ui" in haystack or "vidfast" in haystack:
+                return 5
+            if "vidsrc.si" in haystack or "vip" in haystack:
+                return 6
+            return 10
+        elif source == "yomovies":
             if "filmu" in haystack:
                 return 1
             if "vidsrc.si" in haystack or "vip" in haystack:
@@ -492,10 +557,24 @@ def enrich_stream_servers(
             srv_name = "FilmU - Fast HD"
         elif "vidsrc.si" in u_lower or "vip" in lbl.lower():
             srv_name = "VIP - No ADS"
+        elif "cinesrc" in u_lower or "cinesrc" in lbl.lower():
+            srv_name = "Cinesrc - HD"
+        elif "vidcore" in u_lower or "vidcore" in lbl.lower():
+            srv_name = "VidCore - HD"
+        elif "vidzee" in u_lower or "vidzee" in lbl.lower():
+            srv_name = "VidZee - HD"
+        elif "cinezo" in u_lower or "cinezo" in lbl.lower():
+            srv_name = "Cinezo - HD"
+        elif ("vidy" in u_lower or "vidy" in lbl.lower()) and "vidly" not in u_lower:
+            srv_name = "Vidy - HD"
         elif "vidfast" in u_lower or "fast ui" in lbl.lower():
             srv_name = "Fast UI - HD"
         elif "cinesrc" in u_lower or "cinesrc" in lbl.lower():
             srv_name = "Cinesrc - HD"
+        elif "vidcore" in u_lower or "vidcore" in lbl.lower():
+            srv_name = "VidCore - HD"
+        elif "vidzee" in u_lower or "vidzee" in lbl.lower():
+            srv_name = "VidZee - HD"
         elif "111movies" in u_lower or "111movies" in lbl.lower():
             srv_name = "111Movies - Multi"
         elif "vid-src.top" in u_lower or "vidsrc.sh" in u_lower or "vidsrc" in lbl.lower():

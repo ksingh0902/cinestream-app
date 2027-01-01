@@ -220,6 +220,44 @@ def _prioritize_stream_servers(servers: list[dict], source: str = "") -> tuple[s
         # playback mode is SECONDARY within the same provider.
         if is_direct_stream:
             mode_rank = 0
+        elif effective_source == "movies7":
+            # Movies7 only: FilmU -> CineSrc -> VidCore -> VidZee -> Cinezo -> Vidy -> VIP -> Fast UI -> 111Movies
+            if "filmu" in haystack:
+                mode_rank = 1
+            elif "cinesrc" in haystack:
+                mode_rank = 2
+            elif "vidcore" in haystack:
+                mode_rank = 3
+            elif "vidzee" in haystack:
+                mode_rank = 4
+            elif "cinezo" in haystack:
+                mode_rank = 5
+            elif "vidy" in haystack and "vidly" not in haystack:
+                mode_rank = 6
+            elif "vip" in haystack or "vidsrc.si" in haystack:
+                mode_rank = 7
+            elif "fast ui" in haystack or "vidfast" in haystack:
+                mode_rank = 8
+            elif "111movies" in haystack:
+                mode_rank = 9
+            else:
+                mode_rank = 10
+        elif effective_source == "dooflix":
+            # DooFlix only: FilmU -> CineSrc -> VidCore -> VidZee -> Fast UI
+            if "filmu" in haystack:
+                mode_rank = 1
+            elif "cinesrc" in haystack:
+                mode_rank = 2
+            elif "vidcore" in haystack:
+                mode_rank = 3
+            elif "vidzee" in haystack:
+                mode_rank = 4
+            elif "fast ui" in haystack or "vidfast" in haystack:
+                mode_rank = 5
+            elif "vip" in haystack or "vidsrc.si" in haystack:
+                mode_rank = 6
+            else:
+                mode_rank = 10
         elif effective_source == "moviesdrive" and "playdrive" in haystack:
             mode_rank = 1
         elif "filmu" in haystack:
@@ -266,7 +304,14 @@ def _prioritize_stream_servers(servers: list[dict], source: str = "") -> tuple[s
         u_lower = u.lower()
         if not (u_lower.startswith("https://") or u_lower.startswith("http://") or u_lower.startswith("/proxy/")):
             continue
-        if any(dh in u_lower for dh in disallowed_hosts):
+        if any(
+            dh in u_lower
+            for dh in (
+                tuple(h for h in disallowed_hosts if h != "vidcore.org")
+                if norm_source in ("movies7", "dooflix")
+                else disallowed_hosts
+            )
+        ):
             continue
         seen_urls.add(u)
 
@@ -288,6 +333,18 @@ def _prioritize_stream_servers(servers: list[dict], source: str = "") -> tuple[s
             k = "iframe"
         elif "cinesrc" in u_lower or "cinesrc" in lbl_lower:
             srv_name = "Cinesrc - HD"
+            k = "iframe"
+        elif "vidcore" in u_lower or "vidcore" in lbl_lower:
+            srv_name = "VidCore - HD"
+            k = "iframe"
+        elif "vidzee" in u_lower or "vidzee" in lbl_lower:
+            srv_name = "VidZee - HD"
+            k = "iframe"
+        elif "cinezo" in u_lower or "cinezo" in lbl_lower:
+            srv_name = "Cinezo - HD"
+            k = "iframe"
+        elif ("vidy" in u_lower or "vidy" in lbl_lower) and "vidly" not in u_lower:
+            srv_name = "Vidy - HD"
             k = "iframe"
         elif "111movies" in u_lower:
             srv_name = "111Movies - Multi"

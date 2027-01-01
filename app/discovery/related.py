@@ -97,6 +97,40 @@ _SEQUEL_SUBTITLE_RE = re.compile(
     re.I,
 )
 
+# Shared cinematic universe patterns so franchise rows can surface related universe
+# titles (e.g. Avengers -> other Avengers parts first, then Marvel/MCU movies).
+_UNIVERSE_PATTERNS: dict[str, re.Pattern[str]] = {
+    "marvel": re.compile(
+        r"\b(?:"
+        r"avengers|iron\s*man|captain\s*america|thor|spider[\s-]*man|doctor\s*strange|"
+        r"guardians\s+of\s+the\s+galaxy|black\s*panther|ant[\s-]*man|captain\s*marvel|"
+        r"black\s*widow|shang[\s-]*chi|eternals|incredible\s+hulk|deadpool|wolverine|"
+        r"thunderbolts|fantastic\s*four|x[\s-]*men|marvels|venom|morbius|blade"
+        r")\b",
+        re.I,
+    ),
+}
+_UNIVERSE_NOISE_RE = re.compile(r"\b(?:lego|motu\s+patlu|world\s+premiere|making\s+of|spidey\s+and)\b", re.I)
+
+_UNIVERSE_SQL_TERMS: dict[str, tuple[str, ...]] = {
+    "marvel": (
+        "avengers", "iron man", "captain america", "thor", "spider-man", "spiderman",
+        "doctor strange", "guardians of the galaxy", "black panther", "ant-man",
+        "captain marvel", "black widow", "shang-chi", "eternals", "incredible hulk",
+        "deadpool", "wolverine", "thunderbolts", "fantastic four", "x-men", "venom",
+    ),
+}
+
+
+def _detect_universe(title: Optional[str]) -> Optional[str]:
+    text = str(title or "")
+    if not text or _UNIVERSE_NOISE_RE.search(text):
+        return None
+    for name, pat in _UNIVERSE_PATTERNS.items():
+        if pat.search(text):
+            return name
+    return None
+
 
 @dataclass(frozen=True)
 class FranchiseSignature:
@@ -310,6 +344,10 @@ def classify_franchise_relation(
         return None
 
     # Subtitle sequel / conclusion (e.g. "Drishyam (2015)" -> "Drishyam: The Conclusion (2026)")
+    # Also support the reverse direction ("Avengers: Endgame" -> "The Avengers (2012)")
+    if s_sig.has_subtitle and not c_sig.has_subtitle and not c_sig.has_explicit_part:
+        if s_year == 0 or c_year == 0 or c_year <= s_year:
+            return "franchise"
     if c_sig.has_subtitle and c_sig.subtitle.lower() != s_sig.subtitle.lower():
         if _SEQUEL_SUBTITLE_RE.search(c_sig.subtitle) and (s_year == 0 or c_year == 0 or c_year >= s_year):
             return "direct_sequel"
@@ -321,7 +359,7 @@ def classify_franchise_relation(
 
 def _franchise_sort_key(entry: tuple[str, FranchiseSignature, int, dict[str, Any]]) -> tuple[int, int, int, int, int]:
     relation, sig, prio, row = entry
-    rel_rank = 0 if relation == "direct_sequel" else 1
+    rel_rank = 0 if relation == "direct_sequel" else (1 if relation == "franchise" else 2)
     part_rank = sig.part_num if sig.part_num is not None else 99
     year = _parse_year(row)
     return (rel_rank, part_rank, year if year > 0 else 9999, prio, -(int(row.get("id") or 0)))
@@ -406,7 +444,63 @@ def get_related_titles(movie_id: int, limit: int = DEFAULT_RELATED_LIMIT) -> Opt
                             franchise_dedup[key] = (relation, c_sig, prio, cand)
 
         ordered_franchise = sorted(franchise_dedup.values(), key=_franchise_sort_key)
-        franchise_items = [rc._format_row(row) for _, _, _, row in ordered_franchise[:limit]]
+
+        # Tier 2B: Same cinematic universe (e.g. Avengers -> other Marvel/MCU titles)
+        # placed after direct franchise entries and before generic content-affinity rows.
+        seed_universe = _detect_universe(seed.get("title"))
+        universe_items: list[dict[str, Any]] = []
+        seen_franchise_norms: set[str] = {seed_norm} if seed_norm else set()
+        for _, _, _, frow in ordered_franchise:
+            fnt = rc._normalized_title(frow.get("title"))
+            if fnt:
+                seen_franchise_norms.add(fnt)
+
+        if seed_universe and len(ordered_franchise) < limit:
+            terms = _UNIVERSE_SQL_TERMS.get(seed_universe, ())
+            if terms:
+                u_clauses = " OR ".join("LOWER(title) LIKE ?" for _ in terms)
+                u_params = [f"%{t}%" for t in terms]
+                u_rows = conn.execute(
+                    f"""
+                    SELECT * FROM movies
+                    WHERE id != ?
+                      AND COALESCE(is_series, 0) = ?
+                      AND title IS NOT NULL AND title != ''
+                      AND (COALESCE(poster, poster_url, '') != '' AND COALESCE(poster, '') NOT LIKE '%logo.png%')
+                      AND ({rc.ADULT_EXCLUSION_SQL})
+                      AND ({u_clauses})
+                    LIMIT 160
+                    """,
+                    [int(movie_id), seed_is_series, *u_params],
+                ).fetchall()
+                u_dedup: dict[str, tuple[int, int, dict[str, Any]]] = {}
+                for ur in u_rows:
+                    ud = dict(ur)
+                    if ud.get("source") == "movies7" and rc.is_movie_available_on_primary_sources(
+                        ud.get("title"), ud.get("year")
+                    ):
+                        continue
+                    if _detect_universe(ud.get("title")) != seed_universe:
+                        continue
+                    unt = rc._normalized_title(ud.get("title"))
+                    if not unt or unt in seen_franchise_norms:
+                        continue
+                    prio = rc._source_priority(ud.get("source"))
+                    yr = _parse_year(ud)
+                    existing = u_dedup.get(unt)
+                    if existing is None or prio < existing[0] or (prio == existing[0] and yr > existing[1]):
+                        u_dedup[unt] = (prio, yr, ud)
+                ordered_u = sorted(
+                    u_dedup.values(),
+                    key=lambda e: (e[0], -(e[1] or 0), -(int(e[2].get("id") or 0))),
+                )
+                need = max(0, limit - len(ordered_franchise))
+                universe_items = [rc._format_row(r) for _, _, r in ordered_u[:need]]
+
+        franchise_items = (
+            [rc._format_row(row) for _, _, _, row in ordered_franchise[:limit]]
+            + universe_items
+        )[:limit]
 
         # Track exclusions so More Like This never duplicates seed or franchise_items
         excluded_ids: set[int] = {int(movie_id)}

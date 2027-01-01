@@ -23,15 +23,21 @@ vi.mock('../../../tv-remote', () => ({
   }),
 }));
 
-vi.mock('../../services/playerService', () => ({
-  resolveStream: (...args: any[]) => mockResolveStream(...args),
-  getSubtitleUrl: (id: number) => `/api/subtitles/${id}`,
-  isPermittedIframeOrigin: () => true,
-  cleanTitle: (t: string) => t,
-  buildContentId: (t: { id: number }) => `movie_${t.id}`,
-  getSeriesSeasons: vi.fn().mockResolvedValue(null),
-  getNextEpisodeInfo: vi.fn().mockResolvedValue(null),
-}));
+vi.mock('../../services/playerService', async () => {
+  const actual = await vi.importActual<typeof import('../../services/playerService')>(
+    '../../services/playerService'
+  );
+  return {
+    ...actual,
+    resolveStream: (...args: any[]) => mockResolveStream(...args),
+    getSubtitleUrl: (id: number) => `/api/subtitles/${id}`,
+    isPermittedIframeOrigin: () => true,
+    cleanTitle: (t: string) => t,
+    buildContentId: (t: { id: number }) => `movie_${t.id}`,
+    getSeriesSeasons: vi.fn().mockResolvedValue(null),
+    getNextEpisodeInfo: vi.fn().mockResolvedValue(null),
+  };
+});
 
 vi.mock('../../hooks/useHlsPlayer', () => ({
   useHlsPlayer: () => ({ hlsInstance: null }),

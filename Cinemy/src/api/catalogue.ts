@@ -122,6 +122,27 @@ export async function getEvergreen(params: {
   return apiClient.get<EvergreenResponse>(`/api/discovery/evergreen${qs ? `?${qs}` : ''}`);
 }
 
+export interface RelatedTitlesResponse {
+  movie_id: number;
+  items: MovieItem[];
+  franchise_items: MovieItem[];
+  more_like_this: MovieItem[];
+  total: number;
+  mode: string;
+}
+
+/**
+ * Franchise-aware related titles (GET /api/movie/{movie_id}/related?limit=12)
+ */
+export async function getRelatedTitles(
+  movieId: number | string,
+  limit = 12
+): Promise<RelatedTitlesResponse> {
+  return apiClient.get<RelatedTitlesResponse>(
+    `/api/movie/${movieId}/related?limit=${Math.max(1, Math.min(30, limit))}`
+  );
+}
+
 /**
  * Discovery Row: Recommended for You (GET /api/discovery/recommended)
  */

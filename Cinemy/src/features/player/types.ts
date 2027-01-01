@@ -12,12 +12,12 @@ export type PlayerState =
 export interface StreamServer {
   label: string;
   url: string;
-  kind: 'hls' | 'iframe';
+  kind: 'hls' | 'mp4' | 'dash' | 'iframe';
   is_external_fallback?: boolean;
 }
 
 export interface StreamInfo {
-  kind: 'hls' | 'iframe';
+  kind: 'hls' | 'mp4' | 'dash' | 'iframe';
   url: string;
   servers: StreamServer[];
   headers?: Record<string, string>;

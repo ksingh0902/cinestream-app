@@ -8,6 +8,7 @@ import {
   removeContinueWatchingRecord,
 } from '../../continue-watching/storage';
 import { ContinueWatchingRecord } from '../../continue-watching/types';
+import { getRelatedTitles, RelatedTitlesResponse } from '../../../api/catalogue';
 import {
   PlaybackTarget,
   StreamInfo,
@@ -20,6 +21,8 @@ import {
   resolveStream,
   getSubtitleUrl,
   isPermittedIframeOrigin,
+  identifyServerSource,
+  providerSupportsTelemetry,
   cleanTitle,
   buildContentId,
   getSeriesSeasons,
@@ -104,6 +107,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const [activeServerIndex, setActiveServerIndex] = useState<number>(0);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [showRetryBtn, setShowRetryBtn] = useState<boolean>(false);
+  const [showSlowEmbedHint, setShowSlowEmbedHint] = useState<boolean>(false);
 
   // HUD & Subtitle state
   const [hudText, setHudText] = useState<string>('');
@@ -173,6 +177,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   seriesDataRef.current = seriesData;
   const [selectedSeasonTab, setSelectedSeasonTab] = useState<number>(1);
   const [movieMeta, setMovieMeta] = useState<any>(null);
+  const [relatedData, setRelatedData] = useState<RelatedTitlesResponse | null>(null);
 
   const activeStreamAbortRef = useRef<AbortController | null>(null);
   const seasonsAbortRef = useRef<AbortController | null>(null);
@@ -260,6 +265,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
     setSeriesData(null);
     setMovieMeta(null);
+    setRelatedData(null);
     setNextEpPopup(null);
     shownNextEpPopupKeyRef.current = '';
     dismissedNextEpPopupKeyRef.current = '';
@@ -271,6 +277,30 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       setSelectedSeasonTab(normalizedTarget.season);
     }
   }, [isOpen, target]);
+
+  // Load franchise-aware related titles ("Continue the Franchise" + "More Like This")
+  useEffect(() => {
+    const activeId = currentTarget?.id;
+    if (!isOpen || !activeId) {
+      setRelatedData(null);
+      return;
+    }
+    let cancelled = false;
+    getRelatedTitles(activeId, 12)
+      .then((res) => {
+        if (!cancelled && res) {
+          setRelatedData(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRelatedData(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, currentTarget?.id]);
 
   // Determine series flags and active numbers
   const isSeries = Boolean(
@@ -621,6 +651,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     clearWatchdog();
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     setStatusNotice(null);
+    setShowSlowEmbedHint(false);
   }, [clearWatchdog]);
 
   // Continue Watching & Telemetry Hook
@@ -645,6 +676,21 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
   const flushProgressRef = useRef<() => void>(flushProgress);
   flushProgressRef.current = flushProgress;
+
+  // Non-destructive 12s hint for non-telemetry iframe embeds (never kills iframe or auto-switches)
+  useEffect(() => {
+    setShowSlowEmbedHint(false);
+    if (!isOpen || !isIframe || !activeServer || isResolving || resolveError || hasStartedPlayback) {
+      return;
+    }
+    if (providerSupportsTelemetry(activeServer)) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setShowSlowEmbedHint(true);
+    }, 12_000);
+    return () => clearTimeout(timer);
+  }, [isOpen, isIframe, activeServer, activeServerIndex, isResolving, resolveError, hasStartedPlayback]);
 
   // Check and trigger Next Episode popup only when the CURRENTLY ACTIVE episode
   // has started playback and reached its legitimate end-of-episode trigger (Vanilla L3674-3727)
@@ -2803,15 +2849,41 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         >
           {streamInfo?.servers?.map((srv, idx) => {
             const isSelected = idx === activeServerIndex;
+            const identified = identifyServerSource(srv, effectiveSource);
             return (
               <button
                 key={`srv-pill-${idx}`}
                 type="button"
                 className={`pill${isSelected ? ' active' : ''}`}
-                style={{ padding: '4px 12px', fontSize: '12px', cursor: 'pointer' }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '4px 12px',
+                  fontSize: '12px',
+                  cursor: 'pointer',
+                }}
                 onClick={() => handleSelectServer(idx)}
               >
-                {srv.label || `Server ${idx + 1}`}
+                {identified.displayName}
+                <span
+                  data-badge={identified.badgeLabel}
+                  aria-hidden="true"
+                  style={{
+                    fontSize: '9.5px',
+                    fontWeight: 600,
+                    letterSpacing: '0.04em',
+                    padding: '1px 5px',
+                    borderRadius: '4px',
+                    background:
+                      identified.mode === 'direct'
+                        ? 'rgba(34, 197, 94, 0.22)'
+                        : 'rgba(255, 255, 255, 0.12)',
+                    color: identified.mode === 'direct' ? '#86efac' : 'var(--dim)',
+                  }}
+                >
+                  {identified.badgeLabel}
+                </span>
               </button>
             );
           })}
@@ -2876,7 +2948,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             webkitallowfullscreen="true"
             // @ts-ignore
             mozallowfullscreen="true"
-            referrerPolicy="no-referrer"
+            referrerPolicy="strict-origin-when-cross-origin"
             title="Video Player Stream"
           />
 
@@ -3066,9 +3138,16 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               </>
             ) : (
               <span>
-                {activeServer?.label || `Server ${activeServerIndex + 1}`}
+                {activeServer
+                  ? `${identifyServerSource(activeServer, effectiveSource).displayName} · ${identifyServerSource(activeServer, effectiveSource).badgeLabel}`
+                  : `Server ${activeServerIndex + 1}`}
                 {isSeries ? ` · S${activeSeasonNum} E${activeEpisodeNum}` : ''} · Active stream
                 player
+                {showSlowEmbedHint && (
+                  <span style={{ marginLeft: '10px', color: '#fcd34d' }}>
+                    · Taking too long? Switch server
+                  </span>
+                )}
               </span>
             )}
           </div>
@@ -3224,6 +3303,139 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             {synopsisText}
           </p>
         </div>
+
+        {/* 10. Continue the Franchise & More Like This (matching CINEMY TV) */}
+        {[
+          {
+            id: 'p-franchise-section',
+            title: 'Continue the Franchise',
+            keyPrefix: 'franchise',
+            items: relatedData?.franchise_items || [],
+          },
+          {
+            id: 'p-more-like-this-section',
+            title: 'More Like This',
+            keyPrefix: 'similar',
+            items: relatedData?.more_like_this || [],
+          },
+        ]
+          .filter((sec) => sec.items.length > 0)
+          .map((sec) => (
+            <section
+              key={sec.id}
+              id={sec.id}
+              aria-label={sec.title}
+              style={{ marginTop: 24, padding: '0 4px 8px' }}
+            >
+              <h3
+                style={{
+                  fontSize: 18,
+                  fontWeight: 700,
+                  color: '#fff',
+                  marginBottom: 14,
+                  letterSpacing: '0.01em',
+                }}
+              >
+                {sec.title}
+              </h3>
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 14,
+                  overflowX: 'auto',
+                  paddingBottom: 10,
+                  scrollbarWidth: 'thin',
+                }}
+              >
+                {sec.items.map((item) => {
+                  const posterSrc = item.poster || (item as any).poster_url || '';
+                  const isItemSeries = Boolean(item.is_series);
+                  return (
+                    <button
+                      key={`${sec.keyPrefix}-${item.id}`}
+                      type="button"
+                      onClick={() => {
+                        failedServersRef.current.clear();
+                        lastIframeSrcRef.current = 'about:blank';
+                        setActiveServerIndex(0);
+                        setSeriesData(null);
+                        setMovieMeta(null);
+                        setRelatedData(null);
+                        setNextEpPopup(null);
+                        setCurrentTarget({
+                          id: item.id,
+                          title: item.title,
+                          year: item.year ? String(item.year) : undefined,
+                          poster: posterSrc || undefined,
+                          isSeries: isItemSeries,
+                          season: isItemSeries ? 1 : undefined,
+                          episode: isItemSeries ? 1 : undefined,
+                          source: item.source || undefined,
+                          quality: item.quality || undefined,
+                          resumeTime: 0,
+                        });
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      style={{
+                        flex: '0 0 138px',
+                        background: 'rgba(255,255,255,0.04)',
+                        border: '1px solid rgba(255,255,255,0.1)',
+                        borderRadius: 10,
+                        padding: 0,
+                        overflow: 'hidden',
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                        color: '#fff',
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: '100%',
+                          aspectRatio: '2 / 3',
+                          background: '#141824',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        {posterSrc && (
+                          <img
+                            src={posterSrc}
+                            alt={item.title}
+                            loading="lazy"
+                            style={{
+                              width: '100%',
+                              height: '100%',
+                              objectFit: 'cover',
+                              display: 'block',
+                            }}
+                          />
+                        )}
+                      </div>
+                      <div style={{ padding: '8px 10px' }}>
+                        <div
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: 600,
+                            lineHeight: 1.25,
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          {item.title}
+                        </div>
+                        {item.year && (
+                          <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 3 }}>
+                            {item.year}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
       </div>
     </div>
   );

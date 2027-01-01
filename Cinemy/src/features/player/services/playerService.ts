@@ -18,6 +18,8 @@ export const PERMITTED_IFRAME_HOSTS = [
   'play2.123embed.net',
   'player.videasy.to',
   'vidcore.org',
+  'vidzee.wtf',
+  'player.vidzee.wtf',
   'www.2embed.cc',
   '2embed.cc',
   'vidup.to',
@@ -38,6 +40,81 @@ export function isPermittedIframeOrigin(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+export interface IdentifiedServerSource {
+  mode: 'direct' | 'embed';
+  badgeLabel: 'DIRECT HLS' | 'DIRECT MP4' | 'DIRECT DASH' | 'EMBED';
+  displayName: string;
+}
+
+/**
+ * Classifies a StreamServer into Direct vs Embed mode strictly from its kind and URL.
+ * Never falsely labels PlayDrive or other iframe embed pages as Direct media.
+ */
+export function identifyServerSource(
+  server: StreamServer,
+  sourceTag?: string | null
+): IdentifiedServerSource {
+  const url = (server.url || '').toLowerCase();
+  const label = (server.label || '').trim();
+  const labelLow = label.toLowerCase();
+  const srcTag = (sourceTag || '').toLowerCase();
+  const rawKind = (server.kind || '').toLowerCase();
+  const pathPart = url.split('?')[0].split('#')[0];
+
+  const isHls = rawKind === 'hls' || url.includes('/proxy/hls') || pathPart.endsWith('.m3u8');
+  const isMp4 = rawKind === 'mp4' || pathPart.endsWith('.mp4');
+  const isDash = rawKind === 'dash' || pathPart.endsWith('.mpd');
+  const isDirect = isHls || isMp4 || isDash;
+
+  const badgeLabel: IdentifiedServerSource['badgeLabel'] = isHls
+    ? 'DIRECT HLS'
+    : isMp4
+      ? 'DIRECT MP4'
+      : isDash
+        ? 'DIRECT DASH'
+        : 'EMBED';
+
+  const cleanLabel = label
+    .replace(/\s*\(Recommended\)/i, '')
+    .replace(/^Server\s+\d+\s*\(/i, '')
+    .replace(/\)\s*$/, '')
+    .trim();
+
+  let displayName: string;
+  if (labelLow.includes('external fallback')) {
+    displayName = label;
+  } else if (url.includes('playdrive.') || labelLow.includes('playdrive')) {
+    displayName = 'MoviesDrive (PlayDrive Embed)';
+  } else if (isDirect && (url.includes('speedo') || labelLow.includes('speedo'))) {
+    displayName = srcTag === 'yomovies'
+      ? 'YMovies / SpeedoStream Direct'
+      : 'SpeedoStream Direct';
+  } else if (isDirect && url.includes('/proxy/hls') && !labelLow.includes('ym (')) {
+    displayName = srcTag === 'yomovies'
+      ? 'YMovies / SpeedoStream Direct'
+      : 'SpeedoStream Direct';
+  } else if (url.includes('vidsrc.si') || labelLow.includes('vip')) {
+    displayName = 'VIP – No ADS';
+  } else if (url.includes('filmu') || labelLow.includes('filmu')) {
+    displayName = cleanLabel || 'FilmU - Fast HD';
+  } else if (
+    !isDirect &&
+    srcTag === 'yomovies' &&
+    !labelLow.includes('vidfast') &&
+    !labelLow.includes('cinesrc')
+  ) {
+    displayName = cleanLabel ? `YMovies Embed (${cleanLabel})` : 'YMovies Embed';
+  } else {
+    displayName = label || 'Server';
+  }
+
+  return {
+    mode: isDirect ? 'direct' : 'embed',
+    badgeLabel,
+    displayName,
+  };
 }
 
 /**
@@ -102,30 +179,52 @@ export async function resolveStream(
     data.kind ||
     (data.type === 'embed' || playUrl.includes('embed') ? 'iframe' : 'hls');
 
-  // Normalize server list
+  // Normalize server list without dropping or reordering any upstream source
   let servers: StreamServer[] = [];
   if (Array.isArray(data.servers) && data.servers.length > 0) {
-    servers = data.servers.map((s: any, idx: number) => ({
-      label: s.label || `Server ${idx + 1}`,
-      url: s.url,
-      kind:
-        s.kind ||
-        (s.url?.includes('/proxy/hls') || s.url?.includes('.m3u8')
-          ? 'hls'
-          : 'iframe'),
-    }));
+    servers = data.servers.map((s: any, idx: number) => {
+      const sUrl = (s.url || '').toLowerCase();
+      const sPath = sUrl.split('?')[0].split('#')[0];
+      const inferredKind: StreamServer['kind'] =
+        s.kind === 'hls' || s.kind === 'mp4' || s.kind === 'dash' || s.kind === 'iframe'
+          ? s.kind
+          : sUrl.includes('/proxy/hls') || sPath.endsWith('.m3u8')
+            ? 'hls'
+            : sPath.endsWith('.mp4')
+              ? 'mp4'
+              : sPath.endsWith('.mpd')
+                ? 'dash'
+                : 'iframe';
+      return {
+        label: s.label || `Server ${idx + 1}`,
+        url: s.url,
+        kind: inferredKind,
+        is_external_fallback: Boolean(s.is_external_fallback),
+      };
+    });
   } else if (playUrl) {
     servers = [
       {
         label: 'Server 1 (Recommended)',
         url: playUrl,
-        kind: kind === 'hls' ? 'hls' : 'iframe',
+        kind: (kind === 'hls' || kind === 'mp4' || kind === 'dash' ? kind : 'iframe') as StreamServer['kind'],
       },
     ];
   }
 
+  // Temporarily hide VIP - No ADS (vidsrc.si) from the website UI whenever
+  // at least one other playable server is available.
+  const nonVipServers = servers.filter((s) => {
+    const u = (s.url || '').toLowerCase();
+    const l = (s.label || '').toLowerCase();
+    return !u.includes('vidsrc.si') && !l.includes('vip - no ads') && !l.includes('vip – no ads');
+  });
+  if (nonVipServers.length > 0) {
+    servers = nonVipServers;
+  }
+
   return {
-    kind: (servers[0]?.kind || kind) as 'hls' | 'iframe',
+    kind: (servers[0]?.kind || kind) as StreamInfo['kind'],
     url: servers[0]?.url || playUrl,
     servers,
     headers: data.headers,
