@@ -26,7 +26,9 @@ _TAG_TAIL_RE = re.compile(
     re.I,
 )
 _INLINE_TAG_RE = re.compile(
-    r"\b(?:hindi\s+dubbed|dual\s+audio|english\s+dubbed|multi\s+audio|full\s+movie|web-?dl|webrip|bluray|bdrip|hdrip|hq-?hdtc|hdtc|hdcam|camrip|480p|720p|1080p|2160p|4k)\b",
+    r"\.{2,}\s*(?:season|s)\s*\d+.*"
+    r"|\b(?:season\s*\d+(?:\s*[-–]\s*\d+)?|s\d{1,2}\s*e\d{1,3}(?:\s*[-–]\s*e?\d{1,3})?|episode\s*\d+(?:\s*[-–]\s*\d+)?|ep\.?\s*\d+)\b"
+    r"|\b(?:hindi\s+dubbed|dual\s+audio|english\s+dubbed|multi\s+audio|full\s+movie|web-?dl|webrip|bluray|bdrip|hdrip|hq-?hdtc|hdtc|hdcam|camrip|480p|720p|1080p|2160p|4k)\b",
     re.I,
 )
 _TOKEN_STOPWORDS = frozenset({"and", "the", "of", "in", "a", "an"})
@@ -390,7 +392,7 @@ def search_catalog(
         return {"total": 0, "has_more": False, "suggestion": None, "match_mode": "empty", "items": []}
 
     _INDEX.ensure_loaded(conn)
-    candidate_cap = min(400, max(64, requested_limit * 8))
+    candidate_cap = min(800, max(128, requested_limit * 16))
     ranked, suggestion, match_mode = _INDEX.rank_matches(q_str, candidate_cap=candidate_cap)
     if not ranked:
         return {"total": 0, "has_more": False, "suggestion": None, "match_mode": "empty", "items": []}
@@ -398,9 +400,18 @@ def search_catalog(
     rank_pos = {mid: (tier, dist, pos) for pos, (tier, dist, _, mid) in enumerate(ranked)}
     ids = [mid for (_, _, _, mid) in ranked]
     ph = ",".join("?" for _ in ids)
+    existing_cols = {
+        str(r[1]) for r in conn.execute("PRAGMA table_info(movies)").fetchall()
+    }
+    base_cols = [
+        "id", "title", "year", "poster", "quality", "imdb",
+        "is_series", "source", "genres", "is_hindi_dubbed", "updated_at",
+    ]
+    opt_cols = ["url", "watch_url", "tmdb_id", "language", "language_code"]
+    select_cols = ", ".join(base_cols + [c for c in opt_cols if c in existing_cols])
     rows = conn.execute(
         f"""
-        SELECT id, title, year, poster, quality, imdb, is_series, source, genres, is_hindi_dubbed, updated_at
+        SELECT {select_cols}
         FROM movies
         WHERE id IN ({ph}) AND ({adult_exclusion_sql})
         """,
@@ -412,9 +423,17 @@ def search_catalog(
     row_dicts.sort(key=lambda r: rank_pos.get(int(r["id"]), (99, 99, 9999)))
 
     if group_editions_fn is not None:
+        from app.api.routes_catalog import _source_priority
         deduped = group_editions_fn(row_dicts)
-        # Re-preserve tier ordering after edition grouping
-        deduped.sort(key=lambda r: rank_pos.get(int(r["id"]), (99, 99, 9999)))
+        # Keep match relevance tier primary, then provider priority, then original rank order
+        deduped.sort(
+            key=lambda r: (
+                rank_pos.get(int(r["id"]), (99, 99, 9999))[0],
+                rank_pos.get(int(r["id"]), (99, 99, 9999))[1],
+                _source_priority(r.get("source")),
+                rank_pos.get(int(r["id"]), (99, 99, 9999))[2],
+            )
+        )
     else:
         deduped = row_dicts
 

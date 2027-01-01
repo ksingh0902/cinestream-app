@@ -5,11 +5,16 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException, Query
+
+from scraper.extract import parse_detail
 
 from ..adapters import registry
 from ..adapters.ask4movie.config import CFG
@@ -21,13 +26,64 @@ from ..adapters.embed_helper import (
     resolve_verified_tmdb_id,
 )
 from ..adapters.movies7 import resolver as movies7_resolver
-from .routes_catalog import get_db_connection
+from .routes_catalog import _normalize_source_key, _source_priority, get_db_connection
 
 router = APIRouter()
 
 
 _EPISODE_STREAM_CACHE: dict[str, tuple[float, dict]] = {}
 _MOVIE_STREAM_CACHE: dict[str, tuple[float, dict]] = {}
+
+# Bounded, thread-safe TTL cache for parsed series episode lists keyed by canonical series URL.
+SERIES_EPISODES_CACHE_TTL_SECONDS = 1800.0  # 30 minutes
+SERIES_EPISODES_CACHE_MAX_SIZE = 256
+_SERIES_EPISODES_CACHE: OrderedDict[str, tuple[float, list[str]]] = OrderedDict()
+_SERIES_EPISODES_CACHE_LOCK = threading.Lock()
+
+
+def _canonical_series_url(url: str | None) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    parts = urlsplit(raw)
+    scheme = (parts.scheme or "https").lower()
+    netloc = (parts.netloc or "").lower()
+    path = parts.path or ""
+    return urlunsplit((scheme, netloc, path, parts.query, ""))
+
+
+def _get_cached_series_episodes(series_url: str, adapter) -> list[str]:
+    """Return parsed episode URLs for a series page, using a bounded thread-safe TTL cache.
+    Never caches empty, partial, or failed fetch results.
+    """
+    canon_key = _canonical_series_url(series_url)
+    if not canon_key:
+        return []
+    now = time.time()
+    with _SERIES_EPISODES_CACHE_LOCK:
+        hit = _SERIES_EPISODES_CACHE.get(canon_key)
+        if hit is not None:
+            exp, eps = hit
+            if now < exp and eps:
+                _SERIES_EPISODES_CACHE.move_to_end(canon_key)
+                return list(eps)
+            _SERIES_EPISODES_CACHE.pop(canon_key, None)
+
+    html = adapter._http.get(series_url, force=False)
+    d_info = parse_detail(html, series_url)
+    eps = [str(u).strip() for u in (d_info.get("episodes") or []) if isinstance(u, str) and str(u).strip()]
+    if eps:
+        with _SERIES_EPISODES_CACHE_LOCK:
+            _SERIES_EPISODES_CACHE[canon_key] = (time.time() + SERIES_EPISODES_CACHE_TTL_SECONDS, list(eps))
+            _SERIES_EPISODES_CACHE.move_to_end(canon_key)
+            while len(_SERIES_EPISODES_CACHE) > SERIES_EPISODES_CACHE_MAX_SIZE:
+                _SERIES_EPISODES_CACHE.popitem(last=False)
+    return eps
+
+
+def invalidate_series_episodes_cache() -> None:
+    with _SERIES_EPISODES_CACHE_LOCK:
+        _SERIES_EPISODES_CACHE.clear()
 
 
 def _persist_catalog_update(sql: str, params: tuple) -> None:
@@ -46,8 +102,10 @@ def _persist_catalog_update(sql: str, params: tuple) -> None:
 def _lookup_tmdb_id(title: str, year: str | None = None, is_series: bool = False) -> str | None:
     import httpx
     import re
-    clean = re.sub(r"\s*\(\d{4}\).*", "", title or "").strip()
-    clean = re.sub(r"\.\.+$", "", clean).strip()
+    clean = re.sub(r"\.{2,}\s*", " ", title or "")
+    clean = re.sub(r"\s*\(\d{4}\).*", "", clean).strip()
+    clean = re.sub(r"\b(?:season\s*\d+.*|s\d{1,2}\s*e\d{1,3}.*|s\d{1,2}\b.*|episode\s*\d+.*|ep\.?\s*\d+.*)", "", clean, flags=re.I).strip()
+    clean = re.sub(r"\s+", " ", clean).strip(" -–—|:")
     if not clean:
         return None
     endpoint = "tv" if is_series else "movie"
@@ -139,49 +197,50 @@ def _prioritize_stream_servers(servers: list[dict], source: str = "") -> tuple[s
     if not servers:
         return "", []
 
-    def rank(server: dict) -> int:
+    norm_source = _normalize_source_key(source)
+
+    def rank(server: dict) -> tuple[int, int]:
         lbl = (server.get("label") or "").lower()
         u = (server.get("url") or "").lower()
         k = (server.get("kind") or "").lower()
         haystack = f"{lbl} {u} {k}"
+        effective_source = _normalize_source_key(server.get("source") or norm_source)
+        provider_rank = _source_priority(effective_source)
 
-        has_native_hls = any(
-            ("speedo" in (s.get("label", "") + s.get("url", "")).lower() or "/proxy/hls" in (s.get("url", "") or "").lower())
-            for s in servers
+        is_direct_stream = (
+            k in ("hls", "mp4", "dash")
+            or "speedo" in haystack
+            or "/proxy/hls" in u
+            or ".m3u8" in u.split("?")[0]
+            or ".mp4" in u.split("?")[0]
+            or ".mpd" in u.split("?")[0]
         )
 
-        # For YoMovies with native HLS: Speedostream is #0, FilmU is #1, VIP is #2
-        if source == "yomovies" and has_native_hls:
-            if "speedo" in haystack or "/proxy/hls" in u:
-                return 0
-            if "filmu" in haystack:
-                return 1
-            if "vip" in haystack or "vidsrc.si" in haystack:
-                return 2
-            return 3
-
-        # For MoviesDrive: native PlayDrive embed is ALWAYS #0 (Primary / Recommended)
-        if source == "moviesdrive" and "playdrive" in haystack:
-            return 0
-
-        # For all other tags (and YoMovies without HLS): FilmU is #0, VIP is #1
-        if "filmu" in haystack:
-            return 0
-        if "vip" in haystack or "vidsrc.si" in haystack:
-            return 1
-        if "fast ui" in haystack or "vidfast" in haystack:
-            return 2
-        if "cinesrc" in haystack:
-            return 3
-        if "111movies" in haystack:
-            return 4
-        if "123embed" in haystack:
-            return 5
-        if "vidup" in haystack:
-            return 6
-        if "vidrock" in haystack:
-            return 7
-        return 10
+        # Provider priority is PRIMARY across different providers;
+        # playback mode is SECONDARY within the same provider.
+        if is_direct_stream:
+            mode_rank = 0
+        elif effective_source == "moviesdrive" and "playdrive" in haystack:
+            mode_rank = 1
+        elif "filmu" in haystack:
+            mode_rank = 2
+        elif "vip" in haystack or "vidsrc.si" in haystack:
+            mode_rank = 3
+        elif "fast ui" in haystack or "vidfast" in haystack:
+            mode_rank = 4
+        elif "cinesrc" in haystack:
+            mode_rank = 5
+        elif "111movies" in haystack:
+            mode_rank = 6
+        elif "123embed" in haystack:
+            mode_rank = 7
+        elif "vidup" in haystack:
+            mode_rank = 8
+        elif "vidrock" in haystack:
+            mode_rank = 9
+        else:
+            mode_rank = 10
+        return (provider_rank, mode_rank)
 
     ordered = sorted(servers, key=rank)
     relabeled = []
@@ -201,10 +260,12 @@ def _prioritize_stream_servers(servers: list[dict], source: str = "") -> tuple[s
     )
 
     for srv in ordered:
-        u = srv.get("url") or ""
+        u = (srv.get("url") or "").strip()
         if not u or u in seen_urls:
             continue
         u_lower = u.lower()
+        if not (u_lower.startswith("https://") or u_lower.startswith("http://") or u_lower.startswith("/proxy/")):
+            continue
         if any(dh in u_lower for dh in disallowed_hosts):
             continue
         seen_urls.add(u)
@@ -338,30 +399,33 @@ def stream(
 
         if tmdb_id:
             dummy_url = f"https://embed.filmu.in/tv/{tmdb_id}/{s_num}/{e_num}"
-            main_url, servers = enrich_stream_servers(
-                dummy_url,
-                is_series=True,
-                tmdb_id=str(tmdb_id),
-                season=s_num,
-                episode=e_num,
-                source=source,
-            )
-            source_servers: list[dict] = []
 
-            if source in ("yomovies", "prmovies"):
+            def _resolve_fallback() -> tuple[str, list[dict]]:
+                return enrich_stream_servers(
+                    dummy_url,
+                    is_series=True,
+                    tmdb_id=str(tmdb_id),
+                    season=s_num,
+                    episode=e_num,
+                    source=source,
+                )
+
+            def _resolve_native_hls() -> list[dict]:
+                if source not in ("yomovies", "prmovies"):
+                    return []
+                resolved_servers: list[dict] = []
                 try:
                     ep_embeds = []
                     if e_num == 1 and row["embeds"]:
                         ep_embeds = json.loads(row["embeds"])
                     elif row["url"]:
-                        html = adapter._http.get(row["url"], force=False)
-                        d_info = parse_detail(html, row["url"])
-                        eps = d_info.get("episodes") or []
+                        eps = _get_cached_series_episodes(row["url"], adapter)
                         if 1 <= e_num <= len(eps):
                             ep_html = adapter._http.get(eps[e_num - 1], force=False)
                             ep_embeds = parse_detail(ep_html, eps[e_num - 1]).get("embeds") or []
                         elif e_num == 1:
-                            ep_embeds = d_info.get("embeds") or []
+                            html = adapter._http.get(row["url"], force=False)
+                            ep_embeds = parse_detail(html, row["url"]).get("embeds") or []
                     src_tag = "PR" if source == "prmovies" else "YM"
                     for emb in ep_embeds:
                         if not isinstance(emb, dict):
@@ -370,7 +434,7 @@ def stream(
                         if resolved and resolved.get("hls"):
                             raw_hls = resolved["hls"]
                             proxied_hls = raw_hls if raw_hls.startswith("/proxy/") else f"/proxy/hls?u={quote(raw_hls, safe='')}"
-                            source_servers.append({
+                            resolved_servers.append({
                                 "label": f"{src_tag} (Hindi / Original)",
                                 "url": proxied_hls,
                                 "kind": "hls",
@@ -378,7 +442,40 @@ def stream(
                             })
                             break
                 except Exception:
-                    pass
+                    return []
+                return resolved_servers
+
+            source_servers: list[dict] = []
+            main_url = dummy_url
+            servers: list[dict] = []
+
+            if source in ("yomovies", "prmovies"):
+                # Run independent native HLS resolution (adapter._http/_resolver) and
+                # stateless fallback verification (enrich_stream_servers / httpx) concurrently.
+                # If native HLS succeeds, return it immediately without waiting for slow fallback probes.
+                executor = ThreadPoolExecutor(max_workers=2)
+                try:
+                    native_future = executor.submit(_resolve_native_hls)
+                    fallback_future = executor.submit(_resolve_fallback)
+                    source_servers = native_future.result()
+                    if source_servers:
+                        if fallback_future.done():
+                            try:
+                                main_url, servers = fallback_future.result()
+                            except Exception:
+                                servers = []
+                        else:
+                            fallback_future.cancel()
+                            servers = []
+                    else:
+                        try:
+                            main_url, servers = fallback_future.result()
+                        except Exception:
+                            servers = []
+                finally:
+                    executor.shutdown(wait=False, cancel_futures=True)
+            else:
+                main_url, servers = _resolve_fallback()
 
             if source_servers:
                 seen_urls = {s["url"] for s in source_servers}

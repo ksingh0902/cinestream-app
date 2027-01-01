@@ -335,11 +335,23 @@ def enrich_stream_servers(
             })
 
     # 3. TMDB-based candidates — strictly verified before inclusion!
+    # Cache FilmU probe results locally within this call so verify_filmu_availability
+    # is executed at most once per enrich_stream_servers() invocation.
+    filmu_local_cache: dict[tuple[str, bool, str, str], bool] = {}
+
+    def _is_filmu_available(check_tid: str) -> bool:
+        if not check_tid:
+            return False
+        ck = (str(check_tid), bool(is_series), str(s), str(e))
+        if ck not in filmu_local_cache:
+            filmu_local_cache[ck] = verify_filmu_availability(check_tid, is_series, s, e)
+        return filmu_local_cache[ck]
+
     if tid:
         is_released = verify_tmdb_released(tid, is_series, s, e)
         if is_released:
             # 3A. FilmU — included ONLY IF FilmU actually has this title/episode indexed
-            if verify_filmu_availability(tid, is_series, s, e):
+            if _is_filmu_available(tid):
                 filmu_url = f"https://embed.filmu.in/tv/{tid}/{s}/{e}" if is_series else f"https://embed.filmu.in/movie/{tid}"
                 raw_candidates.append({
                     "label": "FilmU - Fast HD",
@@ -402,7 +414,7 @@ def enrich_stream_servers(
         and not _is_non_embed_catalog_url(primary_url)
     ):
         # Do not include dummy FilmU primary_url if FilmU failed availability verification
-        if "embed.filmu.in" in primary_url and not verify_filmu_availability(tid or "", is_series, s, e):
+        if "embed.filmu.in" in primary_url and not _is_filmu_available(tid or ""):
             pass
         else:
             raw_candidates.append({"label": "Primary", "url": primary_url, "kind": "iframe"})

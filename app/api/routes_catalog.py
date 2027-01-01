@@ -37,11 +37,14 @@ def get_db_connection() -> sqlite3.Connection:
 
 def _normalized_title(title: str | None) -> str:
     value = (title or "").lower()
+    # Replace dots/underscores used as separators (e.g. "..Season 1", "foo.bar")
+    value = re.sub(r"\.{2,}", " ", value)
     value = re.sub(r"\s*[\[(]\s*(?:19|20)\d{2}\s*[\])]", " ", value)
     value = re.sub(r"\s+(?:19|20)\d{2}\s*$", " ", value)
     value = re.sub(r"\b(?:hindi dubbed|hollywood dubbed|dual[ -]?audio|english dubbed|english|hindi|punjabi|tamil|telugu)\b", " ", value)
-    # Strip Season / Episode / Part / Volume tags (e.g. Season 1, S01, Episode 1-8, Part 2)
-    value = re.sub(r"\b(?:season\s*\d+|s\d+|episode\s*\d+|ep\s*\d+|part\s*\d+|vol\s*\d+)\b", " ", value)
+    # Strip Season / Episode / S01E01 / Part / Volume suffixes safely
+    value = re.sub(r"\bs\d{1,2}\s*e\d{1,3}(?:\s*[-–]\s*e?\d{1,3})?\b", " ", value)
+    value = re.sub(r"\b(?:season\s*\d+(?:\s*[-–]\s*\d+)?|s\d{1,2}|episode\s*\d+(?:\s*[-–]\s*\d+)?|ep\.?\s*\d+(?:\s*[-–]\s*\d+)?|part\s*\d+|vol\.?\s*\d+)\b", " ", value)
     # Strip OTT platform tags and release descriptors (e.g. Netflix, Amazon Prime, Hotstar, Zee5, SonyLIV, etc.)
     value = re.sub(r"\b(?:netflix|amazon|prime|hotstar|zee5|sonyliv|hungama|voot|jiocinema|apple tv|disney|hbo|hulu|originals?)\b", " ", value)
     value = re.sub(r"\b(?:watch online.*|full movie|web series)\b", " ", value)
@@ -407,7 +410,7 @@ def _get_non_m7_title_keys() -> tuple[set[tuple[str, str]], set[str]]:
             return _non_m7_title_keys, _non_m7_base_titles
         with get_db_connection() as conn:
             rows = conn.execute(
-                "SELECT title, year FROM movies WHERE source IN ('yomovies', 'dooflix', 'ask4movie') AND title IS NOT NULL"
+                "SELECT title, year FROM movies WHERE source IN ('moviesdrive', 'yomovies', 'prmovies', 'dooflix', 'ask4movie') AND title IS NOT NULL"
             ).fetchall()
             keys = set()
             base_titles = set()
@@ -506,12 +509,66 @@ def _quality_rank(item: dict) -> int:
     return 0
 
 
+PROVIDER_PRIORITY_ORDER: tuple[str, ...] = (
+    "moviesdrive",
+    "yomovies",
+    "prmovies",
+    "movies7",
+    "ask4movie",
+    "dooflix",
+    "flixmovie",
+)
+
+_PROVIDER_ALIASES: dict[str, str] = {
+    "moviesdrive": "moviesdrive",
+    "movie_drive": "moviesdrive",
+    "movies_drive": "moviesdrive",
+    "movies-drive": "moviesdrive",
+    "yomovies": "yomovies",
+    "yomovie": "yomovies",
+    "ymovies": "yomovies",
+    "yo-movies": "yomovies",
+    "prmovies": "prmovies",
+    "prmovie": "prmovies",
+    "pr_movies": "prmovies",
+    "pr-movies": "prmovies",
+    "prm": "prmovies",
+    "movies7": "movies7",
+    "movie7": "movies7",
+    "ask4movie": "ask4movie",
+    "ask4movies": "ask4movie",
+    "ask4": "ask4movie",
+    "dooflix": "dooflix",
+    "duoflix": "dooflix",
+    "flixmovie": "flixmovie",
+    "flixmovies": "flixmovie",
+}
+
+
+def _normalize_source_key(source: str | None) -> str:
+    raw = str(source or "").strip().lower()
+    if not raw:
+        return ""
+    return _PROVIDER_ALIASES.get(raw, raw)
+
+
 def _source_priority(source: str | None, edition: str = "") -> int:
-    order = ("yomovies", "moviesdrive", "dooflix", "ask4movie", "flixmovie", "movies7")
+    del edition
+    norm = _normalize_source_key(source)
     try:
-        return order.index(source or "")
+        return PROVIDER_PRIORITY_ORDER.index(norm)
     except ValueError:
-        return len(order)
+        return len(PROVIDER_PRIORITY_ORDER)
+
+
+def _has_valid_watch_url(row: dict) -> bool:
+    """Return False when a record explicitly supplies an empty or non-HTTP(S)/proxy URL."""
+    if "watch_url" not in row and "url" not in row:
+        return True
+    raw = str(row.get("watch_url") or row.get("url") or "").strip().lower()
+    if not raw:
+        return False
+    return raw.startswith("https://") or raw.startswith("http://") or raw.startswith("/proxy/")
 
 
 def _edition_key(item: dict) -> tuple[str, str, str]:
@@ -530,21 +587,28 @@ def _group_ordered_editions(items: list[dict]) -> list[dict]:
             groups[key] = []
         groups[key].append(item)
 
-    # Merge sparse records (missing both year and audio_edition) into a richer
-    # matching (norm_title, is_series) group so they don't appear as duplicates.
+    # Merge sparse records (missing year) into a richer matching (norm_title, is_series)
+    # group with the same audio edition (or any edition when sparse audio is unknown)
+    # so year-less provider duplicates never appear as separate cards.
+    rich_by_title_edition: dict[tuple[str, int, str], tuple[str, str, str]] = {}
     rich_by_title: dict[tuple[str, int], tuple[str, str, str]] = {}
     for key in ordered_keys:
         if key[0].startswith("id:"):
             continue
-        if key[1] or key[2] != "unknown":
-            is_ser = 1 if groups[key][0].get("is_series") else 0
+        is_ser = 1 if groups[key][0].get("is_series") else 0
+        if key[1]:
+            rich_by_title_edition.setdefault((key[0], is_ser, key[2]), key)
+            rich_by_title.setdefault((key[0], is_ser), key)
+        elif key[2] != "unknown":
             rich_by_title.setdefault((key[0], is_ser), key)
 
     merged_keys: list[tuple[str, str, str]] = []
     for key in ordered_keys:
-        if not key[0].startswith("id:") and not key[1] and key[2] == "unknown":
+        if not key[0].startswith("id:") and not key[1]:
             is_ser = 1 if groups[key][0].get("is_series") else 0
-            target = rich_by_title.get((key[0], is_ser))
+            target = rich_by_title_edition.get((key[0], is_ser, key[2]))
+            if target is None and key[2] == "unknown":
+                target = rich_by_title.get((key[0], is_ser))
             if target is not None and target != key:
                 groups[target].extend(groups[key])
                 del groups[key]
@@ -557,15 +621,30 @@ def _group_ordered_editions(items: list[dict]) -> list[dict]:
         edition = key[2]
         candidates.sort(
             key=lambda row: (
-                -_quality_rank(row),
+                0 if _has_valid_watch_url(row) else 1,
                 _source_priority(row.get("source"), edition),
+                -_quality_rank(row),
                 -(row.get("updated_at") or 0),
                 row.get("id") or 0,
             )
         )
         primary = candidates[0]
         primary["audio_edition"] = edition
-        primary["available_source_count"] = len({row.get("source") for row in candidates})
+        unique_sources = sorted(
+            {_normalize_source_key(row.get("source")) for row in candidates if _normalize_source_key(row.get("source"))},
+            key=lambda s: _source_priority(s, edition),
+        )
+        primary["available_source_count"] = len(unique_sources)
+        if len(candidates) > 1:
+            primary["available_source_ids"] = [
+                {
+                    "id": row.get("id"),
+                    "source": _normalize_source_key(row.get("source")),
+                    "quality": row.get("quality"),
+                    "valid": _has_valid_watch_url(row),
+                }
+                for row in candidates
+            ]
         grouped.append(primary)
     return grouped
 
@@ -958,8 +1037,22 @@ def movies(
     where_clause = " AND ".join(where)
 
     # Ordering:
+    provider_case_sql = (
+        "CASE LOWER(COALESCE(source, '')) "
+        "WHEN 'moviesdrive' THEN 0 "
+        "WHEN 'yomovies' THEN 1 "
+        "WHEN 'prmovies' THEN 2 "
+        "WHEN 'movies7' THEN 3 "
+        "WHEN 'ask4movie' THEN 4 "
+        "WHEN 'dooflix' THEN 5 "
+        "WHEN 'flixmovie' THEN 6 "
+        "ELSE 7 END"
+    )
     if q_str:
-        order = "CASE WHEN title LIKE ? THEN 0 WHEN title LIKE ? THEN 1 ELSE 2 END, CAST(year AS INT) DESC, id ASC"
+        order = (
+            f"CASE WHEN title LIKE ? THEN 0 WHEN title LIKE ? THEN 1 ELSE 2 END, "
+            f"{provider_case_sql} ASC, CAST(COALESCE(NULLIF(year, ''), '0') AS INT) DESC, id ASC"
+        )
         query_sql = f"SELECT * FROM movies WHERE {where_clause} ORDER BY {order}"
         query_args = args + [f"{q_str}%", f"%{q_str}%"]
     elif sort in ("first_added", "newest_added"):
@@ -978,13 +1071,7 @@ def movies(
                 FROM filtered
             )
             SELECT * FROM ranked 
-            ORDER BY src_rank ASC, 
-                CASE source 
-                    WHEN 'yomovies' THEN 1 
-                    WHEN 'dooflix' THEN 2 
-                    WHEN 'ask4movie' THEN 3 
-                    ELSE 4 
-                END ASC
+            ORDER BY src_rank ASC, {provider_case_sql} ASC
         """
         query_args = args
     elif sort == "recently_upgraded":
@@ -1042,8 +1129,12 @@ def movies(
 
     # Do not materialise a 30k+ row result just to render the first page.  The
     # extra room preserves source/edition grouping while keeping VM work bounded.
+    # For search queries, evaluate all matches (capped generously) so preferred
+    # provider records are never truncated before grouping and priority sorting.
     is_recently_added_sort = sort in ("first_added", "newest_added") and not q_str
-    if is_recently_added_sort:
+    if q_str:
+        candidate_limit = min(4000, max(500, page * per_page * 12))
+    elif is_recently_added_sort:
         candidate_limit = min(4000, max(1200, page * per_page * 6))
     else:
         candidate_limit = min(1000, max(192, page * per_page * 8))
@@ -1346,16 +1437,44 @@ def movie(movie_id: int):
 
     title_key = _normalized_title(d.get("title"))
     current_edition = _audio_edition(d)
+    current_year = str(d.get("year") or "").strip()
+    current_tmdb = str(d.get("tmdb_id") or "").strip()
+    has_valid_tmdb = current_tmdb.isdigit() and not (len(current_tmdb) == 4 and 1900 <= int(current_tmdb) <= 2099)
+    current_is_series = 1 if d.get("is_series") else 0
     d["audio_edition"] = current_edition
-    if title_key:
+    if title_key or has_valid_tmdb:
         with get_db_connection() as conn:
             candidates = conn.execute(
-                f"SELECT * FROM movies WHERE COALESCE(CAST(year AS TEXT), '') = ? AND id != ? AND ({ADULT_EXCLUSION_SQL})",
-                (str(d.get("year") or ""), movie_id),
+                f"SELECT * FROM movies WHERE id != ? AND is_series = ? AND ("
+                f"  COALESCE(CAST(year AS TEXT), '') = ? "
+                f"  OR COALESCE(CAST(year AS TEXT), '') = '' "
+                f"  OR (? != '' AND CAST(COALESCE(tmdb_id, '') AS TEXT) = ?)"
+                f") AND ({ADULT_EXCLUSION_SQL})",
+                (movie_id, current_is_series, current_year, current_tmdb if has_valid_tmdb else "", current_tmdb if has_valid_tmdb else ""),
             ).fetchall()
-        matches = [_format_row(dict(row)) for row in candidates if _normalized_title(dict(row).get("title")) == title_key]
+        matches = []
+        for row in candidates:
+            rd = dict(row)
+            r_tmdb = str(rd.get("tmdb_id") or "").strip()
+            r_has_tmdb = r_tmdb.isdigit() and not (len(r_tmdb) == 4 and 1900 <= int(r_tmdb) <= 2099)
+            same_tmdb = bool(has_valid_tmdb and r_has_tmdb and r_tmdb == current_tmdb)
+            same_title = bool(title_key and _normalized_title(rd.get("title")) == title_key)
+            r_year = str(rd.get("year") or "").strip()
+            # Never merge unrelated movies that have different explicit years or different TMDB IDs.
+            if has_valid_tmdb and r_has_tmdb and r_tmdb != current_tmdb:
+                continue
+            if same_tmdb or (same_title and (r_year == current_year or not r_year or not current_year)):
+                matches.append(_format_row(rd))
         same_edition = [row for row in matches if _audio_edition(row) == current_edition]
-        same_edition.sort(key=lambda row: (_source_priority(row.get("source"), current_edition), row.get("id") or 0))
+        same_edition.sort(
+            key=lambda row: (
+                0 if _has_valid_watch_url(row) else 1,
+                _source_priority(row.get("source"), current_edition),
+                -_quality_rank(row),
+                -(row.get("updated_at") or 0),
+                row.get("id") or 0,
+            )
+        )
         d["available_sources"] = same_edition
         d["also_available_on"] = same_edition
         other_groups: dict[str, list[dict]] = {}
@@ -1365,10 +1484,20 @@ def movie(movie_id: int):
                 other_groups.setdefault(edition, []).append(row)
         d["other_editions"] = []
         for edition, edition_rows in other_groups.items():
-            edition_rows.sort(key=lambda row: (_source_priority(row.get("source"), edition), row.get("id") or 0))
+            edition_rows.sort(
+                key=lambda row: (
+                    0 if _has_valid_watch_url(row) else 1,
+                    _source_priority(row.get("source"), edition),
+                    -_quality_rank(row),
+                    -(row.get("updated_at") or 0),
+                    row.get("id") or 0,
+                )
+            )
             representative = edition_rows[0]
             representative["audio_edition"] = edition
-            representative["available_source_count"] = len({row.get("source") for row in edition_rows})
+            representative["available_source_count"] = len(
+                {_normalize_source_key(row.get("source")) for row in edition_rows if _normalize_source_key(row.get("source"))}
+            )
             d["other_editions"].append(representative)
 
     return d
