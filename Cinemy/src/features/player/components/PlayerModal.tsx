@@ -2942,7 +2942,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               inset: 0,
               zIndex: 1,
             }}
-            allow="accelerometer *; autoplay *; clipboard-write *; encrypted-media *; gyroscope *; picture-in-picture *; web-share *; fullscreen *"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
             allowFullScreen={true}
             // @ts-ignore
             webkitallowfullscreen="true"
