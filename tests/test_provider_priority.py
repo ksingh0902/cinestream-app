@@ -187,7 +187,8 @@ def test_stream_priority_preserves_speedostream_hls_and_playdrive_metadata():
     primary_md, ordered_md = _prioritize_stream_servers(playdrive_servers, source="movies_drive")
     assert primary_md == "https://playdrive.vip/e/AQGuufQABu_25g"
     assert ordered_md[0]["kind"] == "iframe"
-    assert len(ordered_md) == 3
+    assert len(ordered_md) == 2
+    assert all("vidsrc.si" not in s["url"] for s in ordered_md)
 
 
 def test_moviesdrive_iframe_beats_movies7_direct_hls():
@@ -235,7 +236,8 @@ def test_yomovies_speedostream_hls_beats_yomovies_iframe_alternatives():
     primary, ordered = _prioritize_stream_servers(servers, source="yomovies")
     assert primary.startswith("/proxy/hls")
     assert ordered[0]["kind"] == "hls"
-    assert len(ordered) == 3
+    assert len(ordered) == 2
+    assert all("vidsrc.si" not in s["url"] for s in ordered)
 
 
 def test_moviesdrive_playdrive_beats_filmu_and_vip_for_same_provider():
@@ -246,7 +248,8 @@ def test_moviesdrive_playdrive_beats_filmu_and_vip_for_same_provider():
     ]
     primary, ordered = _prioritize_stream_servers(servers, source="moviesdrive")
     assert primary == "https://playdrive.vip/e/md1"
-    assert len(ordered) == 3
+    assert len(ordered) == 2
+    assert all("vidsrc.si" not in s["url"] for s in ordered)
 
 
 def test_operation_safed_sagar_prefers_yomovies_over_ask4movie_and_dooflix():

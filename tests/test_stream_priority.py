@@ -14,7 +14,8 @@ def test_direct_hls_always_ranks_first_across_all_sources():
         primary, ordered = _prioritize_stream_servers(servers, source=src)
         assert "/proxy/hls" in primary, f"Expected direct HLS first for {src}, got {primary}"
         assert ordered[0]["kind"] == "hls"
-        assert len(ordered) == 3
+        assert len(ordered) == 2
+        assert all("vidsrc.si" not in s["url"] for s in ordered)
 
 
 def test_moviesdrive_playdrive_ranks_first_when_no_direct_hls():
@@ -25,7 +26,8 @@ def test_moviesdrive_playdrive_ranks_first_when_no_direct_hls():
     ]
     primary, ordered = _prioritize_stream_servers(servers, source="moviesdrive")
     assert "playdrive.vip" in primary
-    assert len(ordered) == 3
+    assert len(ordered) == 2
+    assert all("vidsrc.si" not in s["url"] for s in ordered)
 
 
 def test_movies7_orders_filmu_then_cinesrc_then_cinezo_then_vidy_then_vip():
@@ -47,8 +49,23 @@ def test_movies7_orders_filmu_then_cinesrc_then_cinezo_then_vidy_then_vip():
         "https://player.vidzee.wtf/embed/movie/299536",
         "https://cinezo.example/embed/movie/299536",
         "https://vidy.example/embed/movie/299536",
-        "https://embed.vidsrc.si/movie/299536",
     ]
+
+
+def test_vip_removed_for_all_sources_when_other_servers_exist():
+    servers = [
+        {"label": "VIP - No ADS", "url": "https://embed.vidsrc.si/movie/123", "kind": "iframe"},
+        {"label": "FilmU - Fast HD", "url": "https://embed.filmu.in/movie/123", "kind": "iframe"},
+    ]
+    for src in ("moviesdrive", "yomovies", "prmovies", "movies7", "ask4movie", "dooflix", "flixmovie"):
+        _, ordered = _prioritize_stream_servers(servers, source=src)
+        assert all("vidsrc.si" not in s["url"] for s in ordered), f"VIP leaked for {src}"
+        assert len(ordered) == 1
+
+    # Kept only as last-resort fallback if zero other servers exist
+    _, sole = _prioritize_stream_servers([servers[0]], source="movies7")
+    assert len(sole) == 1
+    assert "vidsrc.si" in sole[0]["url"]
 
 
 def test_other_sources_keep_existing_order_ahead_of_cinesrc():

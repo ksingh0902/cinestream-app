@@ -281,6 +281,17 @@ def _prioritize_stream_servers(servers: list[dict], source: str = "") -> tuple[s
         return (provider_rank, mode_rank)
 
     ordered = sorted(servers, key=rank)
+    # Hide VIP - No ADS (vidsrc.si) from the UI across all sources whenever
+    # at least one other valid playable server exists.
+    non_vip_ordered = [
+        s for s in ordered
+        if "vidsrc.si" not in (s.get("url") or "").lower()
+        and "vip - no ads" not in (s.get("label") or "").lower()
+        and "vip – no ads" not in (s.get("label") or "").lower()
+    ]
+    if non_vip_ordered:
+        ordered = non_vip_ordered
+
     relabeled = []
     seen_urls = set()
     disallowed_hosts = (

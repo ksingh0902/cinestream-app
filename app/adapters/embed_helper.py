@@ -538,6 +538,17 @@ def enrich_stream_servers(
                 return 5
             return 10
 
+    # Hide VIP - No ADS (vidsrc.si) from the UI across all sources whenever
+    # at least one other valid playable server exists.
+    non_vip_filtered = [
+        s for s in filtered
+        if "vidsrc.si" not in (s.get("url") or "").lower()
+        and "vip - no ads" not in (s.get("label") or "").lower()
+        and "vip – no ads" not in (s.get("label") or "").lower()
+    ]
+    if non_vip_filtered:
+        filtered = non_vip_filtered
+
     filtered.sort(key=get_rank)
 
     # 7. Relabel sequentially: Server 1, Server 2... numbering ONLY the available sources!
