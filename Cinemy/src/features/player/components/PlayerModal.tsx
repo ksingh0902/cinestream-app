@@ -177,6 +177,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   seriesDataRef.current = seriesData;
   const [selectedSeasonTab, setSelectedSeasonTab] = useState<number>(1);
   const [movieMeta, setMovieMeta] = useState<any>(null);
+  const activeSourceRef = useRef<string>('');
+  activeSourceRef.current = String(movieMeta?.source || currentTarget?.source || '').trim().toLowerCase();
   const [relatedData, setRelatedData] = useState<RelatedTitlesResponse | null>(null);
 
   const activeStreamAbortRef = useRef<AbortController | null>(null);
@@ -1214,7 +1216,16 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           info.source_available === false ||
           (Boolean(info.servers?.length) && info.servers.every((s) => Boolean(s.is_external_fallback)));
 
-        if (info.servers && info.servers.length > 0 && isExternalFallbackOnly) {
+        const srcKey = activeSourceRef.current;
+        const autoSelectFallback =
+          srcKey === 'dooflix' ||
+          srcKey === 'duoflix' ||
+          srcKey === 'ask4movie' ||
+          srcKey === 'ask4movies' ||
+          srcKey === 'movies7' ||
+          srcKey === 'movie7';
+
+        if (info.servers && info.servers.length > 0 && isExternalFallbackOnly && !autoSelectFallback) {
           setActiveServerIndex(-1);
           setStatusNotice('Selected source does not have this episode. Choose an External Fallback server above to play.');
         } else if (info.servers && info.servers.length > 0) {
